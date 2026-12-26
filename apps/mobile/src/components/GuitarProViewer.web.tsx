@@ -2,13 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { resolveApiAssetUrl } from '@/lib/api';
 import type { GuitarProViewerProps } from './GuitarProViewer';
 
 let alphaTabScriptPromise: Promise<any> | null = null;
 
-function loadAlphaTabBrowserScript(): Promise<any> {
+export function loadAlphaTabBrowserScript(): Promise<any> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Browser window unavailable'));
   }
@@ -49,10 +50,15 @@ function loadAlphaTabBrowserScript(): Promise<any> {
   return alphaTabScriptPromise;
 }
 
+function formatMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 /**
- * Web Guitar Pro Viewer powered by the local browser UMD build of alphaTab
- * served from `/alphatab/alphaTab.min.js` (avoids Metro `import.meta` issues
- * and works offline with bundled Bravura fonts).
+ * Web Guitar Pro Viewer powered by local UMD alphaTab + bundled offline sonivox.sf3.
  */
 export function GuitarProViewer({
   fileUrl,
@@ -61,13 +67,19 @@ export function GuitarProViewer({
   isDarkMode,
 }: GuitarProViewerProps) {
   const { palette, toggleDarkMode } = useReaderPrefs();
+  const insets = useSafeAreaInsets();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<any>(null);
+
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [playerReady] = useState(false);
+  const [playerReady, setPlayerReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [tempoScale, setTempoScale] = useState(1);
+  const [looping, setLooping] = useState(false);
+  const [metronome, setMetronome] = useState(false);
+  const [countIn, setCountIn] = useState(false);
+  const [position, setPosition] = useState({ current: 0, end: 0 });
   const [scoreMeta, setScoreMeta] = useState<{ title?: string; tempo?: number } | null>(null);
 
   useEffect(() => {
@@ -79,6 +91,8 @@ export function GuitarProViewer({
       if (!hostRef.current) return;
       setStatus('loading');
       setErrorMsg(null);
+      setPlayerReady(false);
+      setPlaying(false);
 
       try {
         const alphaTab = await loadAlphaTabBrowserScript();
@@ -110,7 +124,11 @@ export function GuitarProViewer({
             },
           },
           player: {
-            enablePlayer: false,
+            enablePlayer: true,
+            enableCursor: true,
+            enableUserInteraction: true,
+            soundFont: '/alphatab/soundfont/sonivox.sf3',
+            scrollMode: alphaTab.ScrollMode.Off,
           },
         });
 
@@ -119,13 +137,20 @@ export function GuitarProViewer({
         api.renderFinished.on(() => {
           if (!disposed) setStatus('ready');
         });
-
         api.scoreLoaded.on((score: any) => {
+          if (!disposed) setScoreMeta({ title: score.title, tempo: score.tempo });
+        });
+        api.playerReady.on(() => {
+          if (!disposed) setPlayerReady(true);
+        });
+        api.playerStateChanged.on((e: any) => {
+          if (!disposed) setPlaying(e.state === 1);
+        });
+        api.playerPositionChanged.on((e: any) => {
           if (!disposed) {
-            setScoreMeta({ title: score.title, tempo: score.tempo });
+            setPosition({ current: e.currentTime || 0, end: e.endTime || 0 });
           }
         });
-
         api.error.on((err: unknown) => {
           if (!disposed) {
             setStatus('error');
@@ -141,7 +166,7 @@ export function GuitarProViewer({
               try {
                 api.render();
               } catch {
-                // Ignore transient resize errors before initial load
+                // Ignore transient resize errors
               }
             }
           });
@@ -191,23 +216,50 @@ export function GuitarProViewer({
   }, [fileUrl, base64Data, isDarkMode]);
 
   const handleTogglePlay = () => {
-    if (!apiRef.current || !playerReady) return;
-    apiRef.current.playPause();
-    setPlaying((p) => !p);
+    const api = apiRef.current;
+    if (!api || !playerReady) return;
+    api.playPause();
+  };
+
+  const handleStop = () => {
+    apiRef.current?.stop();
+  };
+
+  const handleToggleLoop = () => {
+    const next = !looping;
+    setLooping(next);
+    if (apiRef.current) apiRef.current.isLooping = next;
+  };
+
+  const handleToggleMetronome = () => {
+    const next = !metronome;
+    setMetronome(next);
+    if (apiRef.current) apiRef.current.metronomeVolume = next ? 1 : 0;
+  };
+
+  const handleToggleCountIn = () => {
+    const next = !countIn;
+    setCountIn(next);
+    if (apiRef.current) apiRef.current.countInVolume = next ? 1 : 0;
   };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.bg }]}>
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-      >
-        <View style={[styles.metaBanner, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        <View
+          style={[
+            styles.metaBanner,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           <Ionicons name="musical-notes-outline" size={16} color={palette.accentAlt} />
           <Text style={[styles.metaText, { color: palette.textSecondary }]}>
             {scoreMeta?.title || title}
-            {scoreMeta?.tempo ? ` • ${scoreMeta.tempo} BPM` : ''}
-            {' • alphaTab SVG Tablature'}
+            {scoreMeta?.tempo ? ` • ${Math.round(scoreMeta.tempo * tempoScale)} BPM` : ''}
+            {playerReady ? ' • Audio Ready' : ' • Loading SoundFont…'}
+          </Text>
+          <Text style={[styles.timeText, { color: palette.textMuted }]}>
+            {formatMs(position.current)} / {formatMs(position.end)}
           </Text>
         </View>
 
@@ -231,20 +283,19 @@ export function GuitarProViewer({
             <Text style={[styles.errorTitle, { color: palette.text }]}>
               Could not render Guitar Pro file
             </Text>
-            <Text style={[styles.stateText, { color: palette.textMuted }]}>
-              {errorMsg}
-            </Text>
+            <Text style={[styles.stateText, { color: palette.textMuted }]}>{errorMsg}</Text>
           </View>
         ) : null}
 
-        <View style={[styles.scoreCard, { backgroundColor: palette.tabStaffBg, borderColor: palette.border }]}>
+        <View
+          style={[
+            styles.scoreCard,
+            { backgroundColor: palette.tabStaffBg, borderColor: palette.border },
+          ]}
+        >
           <div
             ref={hostRef}
-            style={{
-              width: '100%',
-              minHeight: 240,
-              overflowX: 'hidden',
-            }}
+            style={{ width: '100%', minHeight: 240, overflowX: 'hidden' }}
           />
         </View>
       </ScrollView>
@@ -252,7 +303,11 @@ export function GuitarProViewer({
       <View
         style={[
           styles.toolbar,
-          { backgroundColor: palette.toolbarBg, borderTopColor: palette.border },
+          {
+            backgroundColor: palette.toolbarBg,
+            borderTopColor: palette.border,
+            paddingBottom: Math.max(insets.bottom, 10),
+          },
         ]}
       >
         <View style={styles.row}>
@@ -273,50 +328,97 @@ export function GuitarProViewer({
               size={16}
               color={playing ? '#0B0E14' : palette.accent}
             />
-            <Text
-              style={[
-                styles.playLabel,
-                { color: playing ? '#0B0E14' : palette.accent },
-              ]}
-            >
+            <Text style={[styles.playLabel, { color: playing ? '#0B0E14' : palette.accent }]}>
               {playing ? 'Pause' : 'Play'}
             </Text>
           </Pressable>
 
-          <View style={styles.tempoWrap}>
-            <Text style={[styles.tempoLabel, { color: palette.textMuted }]}>
-              {Math.round(tempoScale * 100)}%
+          <Pressable
+            onPress={handleStop}
+            disabled={!playerReady}
+            style={[styles.iconBtn, { borderColor: palette.border, opacity: playerReady ? 1 : 0.5 }]}
+            accessibilityLabel="Stop and reset"
+          >
+            <Ionicons name="stop" size={15} color={palette.textSecondary} />
+          </Pressable>
+
+          <Pressable
+            onPress={handleToggleLoop}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: looping ? palette.accent : palette.border,
+                backgroundColor: looping ? palette.accentSoft : 'transparent',
+              },
+            ]}
+          >
+            <Ionicons name="repeat" size={14} color={looping ? palette.accent : palette.textMuted} />
+          </Pressable>
+
+          <Pressable
+            onPress={handleToggleMetronome}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: metronome ? palette.accentAlt : palette.border,
+                backgroundColor: metronome ? 'rgba(74, 222, 128, 0.14)' : 'transparent',
+              },
+            ]}
+            accessibilityLabel="Toggle metronome"
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: metronome ? palette.accentAlt : palette.textMuted }}>
+              Met
             </Text>
-            <Slider
-              style={styles.slider}
-              minimumValue={0.5}
-              maximumValue={1.5}
-              step={0.05}
-              value={tempoScale}
-              onValueChange={(v) => {
-                setTempoScale(v);
-                if (apiRef.current) {
-                  apiRef.current.playbackSpeed = v;
-                }
-              }}
-              minimumTrackTintColor={palette.accent}
-              maximumTrackTintColor={palette.border}
-              thumbTintColor={palette.accent}
-              accessibilityLabel="Tempo slider"
-            />
-          </View>
+          </Pressable>
+
+          <Pressable
+            onPress={handleToggleCountIn}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: countIn ? palette.accent : palette.border,
+                backgroundColor: countIn ? palette.accentSoft : 'transparent',
+              },
+            ]}
+            accessibilityLabel="Toggle count-in"
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: countIn ? palette.accent : palette.textMuted }}>
+              1-4
+            </Text>
+          </Pressable>
 
           <Pressable
             onPress={toggleDarkMode}
-            style={[styles.iconBtn, { borderColor: palette.border }]}
+            style={[styles.iconBtn, { borderColor: palette.border, marginLeft: 'auto' }]}
             accessibilityLabel="Toggle dark or light reader theme"
           >
             <Ionicons
               name={isDarkMode ? 'moon' : 'contrast-outline'}
-              size={16}
+              size={15}
               color={palette.textSecondary}
             />
           </Pressable>
+        </View>
+
+        <View style={styles.tempoRow}>
+          <Text style={[styles.tempoLabel, { color: palette.textMuted }]}>Tempo</Text>
+          <Slider
+            style={styles.slider}
+            minimumValue={0.5}
+            maximumValue={1.5}
+            step={0.05}
+            value={tempoScale}
+            onValueChange={(v) => {
+              setTempoScale(v);
+              if (apiRef.current) apiRef.current.playbackSpeed = v;
+            }}
+            minimumTrackTintColor={palette.accent}
+            maximumTrackTintColor={palette.border}
+            thumbTintColor={palette.accent}
+          />
+          <Text style={[styles.tempoValue, { color: palette.textSecondary }]}>
+            {Math.round(tempoScale * 100)}%
+          </Text>
         </View>
       </View>
     </View>
@@ -328,7 +430,7 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: {
     padding: 12,
-    gap: 12,
+    gap: 10,
     maxWidth: 960,
     width: '100%',
     alignSelf: 'center',
@@ -338,15 +440,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
     borderRadius: 10,
     borderWidth: 1,
   },
-  metaText: {
-    fontSize: 12,
-    fontWeight: '600',
-    flex: 1,
-  },
+  metaText: { fontSize: 12, fontWeight: '600', flex: 1 },
+  timeText: { fontSize: 11, fontWeight: '700' },
   scoreCard: {
     borderRadius: 12,
     borderWidth: 1,
@@ -372,33 +471,40 @@ const styles = StyleSheet.create({
   errorTitle: { fontSize: 15, fontWeight: '700' },
   toolbar: {
     borderTopWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    gap: 4,
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   playBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
   },
   playLabel: { fontSize: 13, fontWeight: '700' },
-  tempoWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  tempoLabel: { fontSize: 12, fontWeight: '600', minWidth: 38, textAlign: 'right' },
-  slider: { flex: 1, height: 28 },
   iconBtn: {
-    height: 34,
-    width: 34,
+    height: 32,
+    width: 32,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  chipBtn: {
+    height: 32,
+    minWidth: 34,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tempoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  tempoLabel: { fontSize: 11, fontWeight: '600' },
+  slider: { flex: 1, height: 28 },
+  tempoValue: { fontSize: 11, fontWeight: '700', minWidth: 36, textAlign: 'right' },
 });

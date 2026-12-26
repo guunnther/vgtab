@@ -212,6 +212,8 @@ export default function TabReaderScreen() {
       ) : (
         <AsciiTabReader
           rawContent={tab.rawContent ?? 'No ASCII tablature content available.'}
+          title={tab.songTitle}
+          tuningHint={tab.tuning}
           headerSlot={headerInfo}
         />
       )}

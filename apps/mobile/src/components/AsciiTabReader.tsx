@@ -15,18 +15,27 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  GUITAR_VOICES,
   calculateMaxCharsPerLine,
+  compileAsciiToAlphaTex,
   formatStaffBlock,
   parseAsciiTab,
   reflowStaff,
+  type PlaybackFeel,
 } from '@vgtab/shared';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { monoFontFamily } from '@/theme/tokens';
+import {
+  HiddenSynthBridge,
+  type HiddenSynthBridgeHandle,
+} from './HiddenSynthBridge';
 
 const KEEP_AWAKE_TAG = 'vgtab-ascii-reader';
 
 interface AsciiTabReaderProps {
   rawContent: string;
+  title?: string;
+  tuningHint?: string;
   headerSlot?: React.ReactNode;
 }
 
@@ -38,7 +47,19 @@ function isSectionHeader(line: string): boolean {
   );
 }
 
-export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) {
+function formatMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function AsciiTabReader({
+  rawContent,
+  title,
+  tuningHint,
+  headerSlot,
+}: AsciiTabReaderProps) {
   const {
     palette,
     fontSize,
@@ -56,6 +77,52 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
   const [containerWidth, setContainerWidth] = useState(390);
   const [isAutoScrolling, setIsAutoScrolling] = useState(false);
 
+  // Audio synthesis state
+  const synthRef = useRef<HiddenSynthBridgeHandle>(null);
+  const [audioDrawerOpen, setAudioDrawerOpen] = useState(false);
+  const [voiceId, setVoiceId] = useState<(typeof GUITAR_VOICES)[number]['id']>('steel');
+  const [feel, setFeel] = useState<PlaybackFeel>('normal');
+  const [playerReady, setPlayerReady] = useState(false);
+  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [looping, setLooping] = useState(false);
+  const [metronome, setMetronome] = useState(false);
+  const [countIn, setCountIn] = useState(false);
+  const [activeBarIndex, setActiveBarIndex] = useState(-1);
+  const [audioPosition, setAudioPosition] = useState({ current: 0, end: 0 });
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  const selectedVoice =
+    GUITAR_VOICES.find((v) => v.id === voiceId) ?? GUITAR_VOICES[0];
+
+  const compiled = useMemo(
+    () =>
+      compileAsciiToAlphaTex(rawContent, {
+        title: title ?? 'VGTab ASCII Preview',
+        tuningHint,
+        program: selectedVoice.program,
+        feel,
+      }),
+    [rawContent, title, tuningHint, selectedVoice.program, feel],
+  );
+
+  const [bpm, setBpm] = useState(compiled.detectedBpm || 110);
+  useEffect(() => {
+    setBpm(compiled.detectedBpm || 110);
+  }, [compiled.detectedBpm]);
+
+  // Apply live BPM changes smoothly via playbackSpeed multiplier (no score reload!)
+  useEffect(() => {
+    if (!playerReady) return;
+    const base = Math.max(40, compiled.detectedBpm || 110);
+    synthRef.current?.setSpeed(bpm / base);
+  }, [bpm, compiled.detectedBpm, playerReady]);
+
+  const activeStaffIndex =
+    activeBarIndex >= 0 && activeBarIndex < compiled.barToStaffMap.length
+      ? compiled.barToStaffMap[activeBarIndex].staffIndex
+      : -1;
+
+  const staffYOffsetsRef = useRef<Record<number, number>>({});
   const scrollRef = useRef<ScrollView>(null);
   const scrollOffsetRef = useRef(0);
   const maxScrollRef = useRef(0);
@@ -69,10 +136,20 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
     speedRef.current = autoScrollSpeed;
   }, [autoScrollSpeed]);
 
+  // Auto-scroll smoothly to keep the currently playing staff in view
+  useEffect(() => {
+    if (!isPlayingAudio || activeStaffIndex < 0) return;
+    const targetY = staffYOffsetsRef.current[activeStaffIndex];
+    if (typeof targetY === 'number') {
+      const desiredY = Math.max(0, targetY - 64);
+      scrollRef.current?.scrollTo({ y: desiredY, animated: true });
+    }
+  }, [isPlayingAudio, activeStaffIndex]);
+
   // Keep-screen-awake effect (safely guarded on web)
   useEffect(() => {
     if (Platform.OS === 'web') return;
-    if (keepAwake) {
+    if (keepAwake || isPlayingAudio) {
       activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
     } else {
       deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
@@ -80,9 +157,9 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
     return () => {
       deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
     };
-  }, [keepAwake]);
+  }, [keepAwake, isPlayingAudio]);
 
-  // Smooth requestAnimationFrame auto-scroll loop
+  // Smooth requestAnimationFrame manual auto-scroll loop
   useEffect(() => {
     if (!isAutoScrolling) {
       if (rafRef.current !== null) {
@@ -137,10 +214,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
     scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
   }, []);
 
-  // Clamp readable width on very wide desktop screens while adapting down to 320px phones
   const effectiveWidth = Math.min(containerWidth, 920);
-
-  // Account for horizontal outer padding (24px) + staff card inner padding (20px) + border (4px)
   const maxCharsPerLine = useMemo(
     () => calculateMaxCharsPerLine(effectiveWidth, fontSize, 52, 0.62),
     [effectiveWidth, fontSize],
@@ -150,12 +224,18 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
 
   const renderedBlocks = useMemo(() => {
     type RenderedItem =
-      | { key: string; type: 'text'; lines: string[] }
-      | { key: string; type: 'staff'; text: string };
+      | { key: string; type: 'text'; lines: string[]; blockIndex: number }
+      | {
+          key: string;
+          type: 'staff';
+          text: string;
+          blockIndex: number;
+          isFirstChunk: boolean;
+        };
     const out: RenderedItem[] = [];
     parsedBlocks.forEach((block, idx) => {
       if (block.type === 'text') {
-        out.push({ key: `text-${idx}`, type: 'text', lines: block.lines });
+        out.push({ key: `text-${idx}`, type: 'text', lines: block.lines, blockIndex: idx });
         return;
       }
       const chunks = reflowStaff(block, maxCharsPerLine);
@@ -164,6 +244,8 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
           key: `staff-${idx}-${chunkIdx}`,
           type: 'staff',
           text: formatStaffBlock(chunk),
+          blockIndex: idx,
+          isFirstChunk: chunkIdx === 0,
         });
       });
     });
@@ -171,9 +253,36 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
   }, [parsedBlocks, maxCharsPerLine]);
 
   const lineHeight = Math.round(fontSize * 1.42);
+  const hasAudio = Boolean(compiled.alphaTex);
+
+  const handleToggleAudio = () => {
+    if (!hasAudio || !playerReady) return;
+    if (!isPlayingAudio) {
+      // Stop silent manual scroll so audio cursor owns scrolling cleanly
+      setIsAutoScrolling(false);
+      setAudioDrawerOpen(true);
+    }
+    synthRef.current?.playPause();
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.bg }]} onLayout={handleLayout}>
+      {/* Headless alphaTab AlphaSynth audio engine */}
+      {hasAudio ? (
+        <HiddenSynthBridge
+          ref={synthRef}
+          alphaTex={compiled.alphaTex}
+          looping={looping}
+          metronome={metronome}
+          countIn={countIn}
+          onPlayerReady={setPlayerReady}
+          onPlayingChange={setIsPlayingAudio}
+          onBarChange={setActiveBarIndex}
+          onPositionChange={(current, end) => setAudioPosition({ current, end })}
+          onError={(msg) => setAudioError(msg)}
+        />
+      ) : null}
+
       <ScrollView
         ref={scrollRef}
         style={styles.scrollView}
@@ -194,6 +303,11 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
           <Text style={[styles.tabMetaText, { color: palette.textMuted }]}>
             Reflow: {maxCharsPerLine} cols/line • {fontSize}px
           </Text>
+          {hasAudio ? (
+            <Text style={[styles.tabMetaText, { color: palette.accentAlt }]}>
+              {playerReady ? `Audio: ${compiled.totalBars} bars` : 'Loading audio…'}
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.blocksWrap}>
@@ -224,15 +338,28 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
               );
             }
 
+            const isHighlighted = item.blockIndex === activeStaffIndex && isPlayingAudio;
             return (
               <View
                 key={item.key}
+                onLayout={
+                  item.isFirstChunk
+                    ? (ev) => {
+                        staffYOffsetsRef.current[item.blockIndex] =
+                          ev.nativeEvent.layout.y;
+                      }
+                    : undefined
+                }
                 style={[
                   styles.staffCard,
                   {
-                    backgroundColor: palette.tabStaffBg,
-                    borderColor: palette.border,
-                    borderLeftColor: palette.tabStaffBorder,
+                    backgroundColor: isHighlighted
+                      ? palette.accentSoft
+                      : palette.tabStaffBg,
+                    borderColor: isHighlighted ? palette.accent : palette.border,
+                    borderLeftColor: isHighlighted
+                      ? palette.accentAlt
+                      : palette.tabStaffBorder,
                   },
                 ]}
               >
@@ -259,7 +386,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
         <View style={styles.bottomSpacer} />
       </ScrollView>
 
-      {/* Bottom Reader Toolbar */}
+      {/* Bottom Reader Toolbar + Collapsible Audio Drawer */}
       <View
         style={[
           styles.toolbar,
@@ -270,10 +397,245 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
           },
         ]}
       >
+        {audioDrawerOpen && hasAudio ? (
+          <View
+            style={[
+              styles.audioDrawer,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <View style={styles.drawerHeader}>
+              <Text style={[styles.drawerTitle, { color: palette.text }]}>
+                Tab Audio Preview
+              </Text>
+              <Text style={[styles.drawerMeta, { color: palette.textMuted }]}>
+                {activeBarIndex >= 0
+                  ? `Bar ${activeBarIndex + 1}/${compiled.totalBars}`
+                  : `${compiled.totalBars} bars`}
+                {' • '}
+                {formatMs(audioPosition.current)} /{' '}
+                {formatMs(
+                  audioPosition.end > 0
+                    ? audioPosition.end
+                    : compiled.estimatedDurationSec * 1000,
+                )}
+              </Text>
+            </View>
+
+            {audioError ? (
+              <Text style={{ fontSize: 11, color: palette.warning }} numberOfLines={2}>
+                {audioError}
+              </Text>
+            ) : null}
+
+            {/* Voice Picker */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipStrip}
+            >
+              {GUITAR_VOICES.map((v) => {
+                const active = v.id === voiceId;
+                return (
+                  <Pressable
+                    key={v.id}
+                    onPress={() => setVoiceId(v.id)}
+                    style={[
+                      styles.miniChip,
+                      {
+                        borderColor: active ? palette.accent : palette.border,
+                        backgroundColor: active ? palette.accentSoft : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: active ? palette.accent : palette.textSecondary,
+                      }}
+                    >
+                      {v.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Feel & Playback Toggles */}
+            <View style={styles.drawerControlsRow}>
+              <View style={styles.feelGroup}>
+                {([
+                  ['half', 'Half'],
+                  ['normal', '1×'],
+                  ['double', '2×'],
+                ] as const).map(([val, label]) => {
+                  const active = feel === val;
+                  return (
+                    <Pressable
+                      key={val}
+                      onPress={() => setFeel(val)}
+                      style={[
+                        styles.miniChip,
+                        {
+                          borderColor: active ? palette.accentAlt : palette.border,
+                          backgroundColor: active
+                            ? 'rgba(74, 222, 128, 0.14)'
+                            : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          color: active ? palette.accentAlt : palette.textMuted,
+                        }}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.feelGroup}>
+                <Pressable
+                  onPress={() => synthRef.current?.stop()}
+                  style={[styles.miniChip, { borderColor: palette.border }]}
+                  accessibilityLabel="Stop audio"
+                >
+                  <Ionicons name="stop" size={13} color={palette.textSecondary} />
+                </Pressable>
+                <Pressable
+                  onPress={() => setLooping((v) => !v)}
+                  style={[
+                    styles.miniChip,
+                    {
+                      borderColor: looping ? palette.accent : palette.border,
+                      backgroundColor: looping ? palette.accentSoft : 'transparent',
+                    },
+                  ]}
+                  accessibilityLabel="Toggle loop"
+                >
+                  <Ionicons
+                    name="repeat"
+                    size={13}
+                    color={looping ? palette.accent : palette.textMuted}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() => setMetronome((v) => !v)}
+                  style={[
+                    styles.miniChip,
+                    {
+                      borderColor: metronome ? palette.accentAlt : palette.border,
+                      backgroundColor: metronome
+                        ? 'rgba(74, 222, 128, 0.14)'
+                        : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: metronome ? palette.accentAlt : palette.textMuted,
+                    }}
+                  >
+                    Met
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setCountIn((v) => !v)}
+                  style={[
+                    styles.miniChip,
+                    {
+                      borderColor: countIn ? palette.accent : palette.border,
+                      backgroundColor: countIn ? palette.accentSoft : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: countIn ? palette.accent : palette.textMuted,
+                    }}
+                  >
+                    1-4
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* BPM Slider */}
+            <View style={styles.sliderRow}>
+              <Ionicons name="musical-note-outline" size={14} color={palette.accent} />
+              <Text style={[styles.speedLabel, { color: palette.textMuted }]}>BPM</Text>
+              <Slider
+                style={styles.slider}
+                minimumValue={40}
+                maximumValue={220}
+                step={2}
+                value={bpm}
+                onValueChange={setBpm}
+                minimumTrackTintColor={palette.accentAlt}
+                maximumTrackTintColor={palette.border}
+                thumbTintColor={palette.accentAlt}
+              />
+              <Text style={[styles.speedValue, { color: palette.text }]}>{bpm}</Text>
+            </View>
+          </View>
+        ) : null}
+
         <View style={styles.toolbarRow}>
-          {/* Auto-Scroll Play/Pause */}
+          {/* Play Audio Button */}
+          {hasAudio ? (
+            <Pressable
+              onPress={handleToggleAudio}
+              disabled={!playerReady}
+              style={[
+                styles.playButton,
+                {
+                  backgroundColor: isPlayingAudio
+                    ? palette.accentAlt
+                    : 'rgba(74, 222, 128, 0.14)',
+                  borderColor: palette.accentAlt,
+                  opacity: playerReady ? 1 : 0.5,
+                },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={isPlayingAudio ? 'Pause tab audio' : 'Play tab audio'}
+              testID="audio-play-toggle"
+            >
+              <Ionicons
+                name={isPlayingAudio ? 'pause' : 'musical-notes'}
+                size={15}
+                color={isPlayingAudio ? '#0B0E14' : palette.accentAlt}
+              />
+              <Text
+                style={[
+                  styles.playButtonText,
+                  { color: isPlayingAudio ? '#0B0E14' : palette.accentAlt },
+                ]}
+              >
+                {isPlayingAudio ? 'Pause' : 'Play'}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {/* Manual Silent Auto-Scroll */}
           <Pressable
-            onPress={() => setIsAutoScrolling((v) => !v)}
+            onPress={() => {
+              if (!isAutoScrolling && isPlayingAudio) {
+                synthRef.current?.playPause();
+              }
+              setIsAutoScrolling((v) => !v);
+            }}
             style={({ pressed }) => [
               styles.playButton,
               {
@@ -288,7 +650,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
           >
             <Ionicons
               name={isAutoScrolling ? 'pause' : 'play'}
-              size={16}
+              size={14}
               color={isAutoScrolling ? '#0B0E14' : palette.accent}
             />
             <Text
@@ -297,7 +659,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
                 { color: isAutoScrolling ? '#0B0E14' : palette.accent },
               ]}
             >
-              {isAutoScrolling ? 'Pause' : 'Scroll'}
+              {isAutoScrolling ? 'Stop' : 'Scroll'}
             </Text>
           </Pressable>
 
@@ -329,8 +691,28 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
             </Pressable>
           </View>
 
-          {/* Keep Awake & Theme */}
+          {/* Audio Drawer, Keep Awake & Theme */}
           <View style={styles.toggles}>
+            {hasAudio ? (
+              <Pressable
+                onPress={() => setAudioDrawerOpen((v) => !v)}
+                style={[
+                  styles.toolIconBtn,
+                  {
+                    borderColor: audioDrawerOpen ? palette.accent : palette.border,
+                    backgroundColor: audioDrawerOpen ? palette.accentSoft : 'transparent',
+                  },
+                ]}
+                accessibilityLabel="Toggle audio settings drawer"
+              >
+                <Ionicons
+                  name="options-outline"
+                  size={15}
+                  color={audioDrawerOpen ? palette.accent : palette.textSecondary}
+                />
+              </Pressable>
+            ) : null}
+
             <Pressable
               onPress={toggleKeepAwake}
               style={[
@@ -346,7 +728,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
             >
               <Ionicons
                 name={keepAwake ? 'sunny' : 'sunny-outline'}
-                size={16}
+                size={15}
                 color={keepAwake ? palette.accentAlt : palette.textSecondary}
               />
             </Pressable>
@@ -360,47 +742,43 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
             >
               <Ionicons
                 name={isDarkMode ? 'moon' : 'contrast-outline'}
-                size={16}
+                size={15}
                 color={palette.textSecondary}
               />
             </Pressable>
           </View>
         </View>
 
-        {/* Speed slider row */}
-        <View style={styles.sliderRow}>
-          <Ionicons name="speedometer-outline" size={14} color={palette.textMuted} />
-          <Text style={[styles.speedLabel, { color: palette.textMuted }]}>Speed</Text>
-          <Slider
-            style={styles.slider}
-            minimumValue={10}
-            maximumValue={100}
-            step={2}
-            value={autoScrollSpeed}
-            onValueChange={setAutoScrollSpeed}
-            minimumTrackTintColor={palette.accent}
-            maximumTrackTintColor={palette.border}
-            thumbTintColor={palette.accent}
-            accessibilityLabel="Auto-scroll speed"
-          />
-          <Text style={[styles.speedValue, { color: palette.textSecondary }]}>
-            {autoScrollSpeed}
-          </Text>
-        </View>
+        {/* Scroll speed slider row (hidden while audio drawer is open to save height) */}
+        {!audioDrawerOpen ? (
+          <View style={styles.sliderRow}>
+            <Ionicons name="speedometer-outline" size={14} color={palette.textMuted} />
+            <Text style={[styles.speedLabel, { color: palette.textMuted }]}>Speed</Text>
+            <Slider
+              style={styles.slider}
+              minimumValue={10}
+              maximumValue={100}
+              step={2}
+              value={autoScrollSpeed}
+              onValueChange={setAutoScrollSpeed}
+              minimumTrackTintColor={palette.accent}
+              maximumTrackTintColor={palette.border}
+              thumbTintColor={palette.accent}
+              accessibilityLabel="Auto-scroll speed"
+            />
+            <Text style={[styles.speedValue, { color: palette.textSecondary }]}>
+              {autoScrollSpeed}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    width: '100%',
-  },
-  scrollView: {
-    flex: 1,
-    width: '100%',
-  },
+  container: { flex: 1, width: '100%' },
+  scrollView: { flex: 1, width: '100%' },
   scrollContent: {
     width: '100%',
     alignSelf: 'center',
@@ -414,22 +792,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  tabMetaText: {
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.3,
-  },
-  blocksWrap: {
-    gap: 12,
-    width: '100%',
-  },
-  textBlock: {
-    gap: 2,
-    paddingHorizontal: 2,
-  },
-  proseLine: {
-    fontWeight: '400',
-  },
+  tabMetaText: { fontSize: 11, fontWeight: '600', letterSpacing: 0.3 },
+  blocksWrap: { gap: 12, width: '100%' },
+  textBlock: { gap: 2, paddingHorizontal: 2 },
+  proseLine: { fontWeight: '400' },
   staffCard: {
     borderRadius: 10,
     borderWidth: 1,
@@ -439,84 +805,78 @@ const styles = StyleSheet.create({
     width: '100%',
     overflow: 'hidden',
   },
-  staffText: {
-    includeFontPadding: false,
-  },
-  bottomSpacer: {
-    height: 120,
-  },
+  staffText: { includeFontPadding: false },
+  bottomSpacer: { height: 140 },
   toolbar: {
     borderTopWidth: 1,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingTop: 8,
-    paddingBottom: Platform.OS === 'ios' ? 22 : 10,
     gap: 6,
   },
-  toolbarRow: {
+  audioDrawer: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
+  },
+  drawerHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
-  playButton: {
+  drawerTitle: { fontSize: 12, fontWeight: '800' },
+  drawerMeta: { fontSize: 11, fontWeight: '600' },
+  chipStrip: { flexDirection: 'row', gap: 6 },
+  drawerControlsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  playButtonText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  fontControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 6,
   },
-  fontSizeReadout: {
-    fontSize: 12,
-    fontWeight: '600',
-    minWidth: 20,
-    textAlign: 'center',
-  },
-  toggles: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  toolIconBtn: {
-    height: 32,
-    minWidth: 34,
-    paddingHorizontal: 8,
+  feelGroup: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  miniChip: {
+    height: 28,
+    minWidth: 32,
+    paddingHorizontal: 9,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  fontBtnLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  sliderRow: {
+  toolbarRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'space-between',
+    gap: 6,
+    flexWrap: 'wrap',
   },
-  speedLabel: {
-    fontSize: 11,
-    fontWeight: '600',
+  playButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
   },
-  slider: {
-    flex: 1,
-    height: 28,
+  playButtonText: { fontSize: 12, fontWeight: '700' },
+  fontControls: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  fontSizeReadout: { fontSize: 11, fontWeight: '600', minWidth: 18, textAlign: 'center' },
+  toggles: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  toolIconBtn: {
+    height: 30,
+    minWidth: 30,
+    paddingHorizontal: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  speedValue: {
-    fontSize: 11,
-    fontWeight: '600',
-    minWidth: 26,
-    textAlign: 'right',
-  },
+  fontBtnLabel: { fontSize: 12, fontWeight: '700' },
+  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  speedLabel: { fontSize: 11, fontWeight: '600' },
+  slider: { flex: 1, height: 26 },
+  speedValue: { fontSize: 11, fontWeight: '700', minWidth: 28, textAlign: 'right' },
 });
