@@ -1,5 +1,7 @@
 import * as cheerio from 'cheerio';
 import {
+  filterFuzzyGameMatches,
+  getConsoleDefinition,
   normalizeConsole,
   normalizeDifficulty,
   normalizeQualityRating,
@@ -428,6 +430,57 @@ export class GameTabsAdapter implements TabSourceAdapter {
       page <= 1
         ? `${BASE_URL}/recent-tabs`
         : `${BASE_URL}/recent-tabs?page=${encodeURIComponent(String(page))}`;
+    const res = await politeFetch(url, {}, this.limiter);
+    const html = await res.text();
+    return parseGameTabsSearchHtml(html);
+  }
+
+  /**
+   * Fuzzy-search gametabs.net's public `/api/games/?search=` directory and
+   * filter tightly so typos like "baiten katos" resolve cleanly to "Baten Kaitos".
+   */
+  async searchGamesFuzzy(query: string, limit = 2): Promise<GameSummary[]> {
+    const trimmed = query.trim();
+    if (trimmed.length < 3) return [];
+    const url = `${BASE_URL}/api/games/?search=${encodeURIComponent(trimmed)}`;
+    const res = await politeFetch(url, {}, this.limiter);
+    const data = (await res.json()) as {
+      results?: Array<{
+        id: number;
+        slug: string;
+        name: string;
+        platforms?: Array<{ id: number; name: string }>;
+      }>;
+    };
+    const rawGames = (data.results ?? []).filter((g) => g.slug && g.name);
+    const matched = filterFuzzyGameMatches(trimmed, rawGames, limit);
+    return matched.map((g) => ({
+      slug: g.slug,
+      name: g.name,
+      console: normalizeConsole(g.platforms?.[0]?.name ?? ''),
+      source: SOURCE_NAME,
+    }));
+  }
+
+  /**
+   * Fetch all tabs listed on a specific game page (`/tabs/<game-slug>`).
+   */
+  async fetchTabsByGameSlug(slug: string): Promise<TabSummary[]> {
+    const safeSlug = slug.replace(/^\/+|\/+$/g, '');
+    const url = `${BASE_URL}/tabs/${encodeURIComponent(safeSlug)}`;
+    const res = await politeFetch(url, {}, this.limiter);
+    const html = await res.text();
+    return parseGameTabsSearchHtml(html);
+  }
+
+  /**
+   * Fetch tabs filtered by platform ID (`/tabs?platforms=<id>`) so uncached
+   * systems like GameCube, PS2, or Dreamcast populate live on demand.
+   */
+  async searchByPlatform(consoleName: string, page = 1): Promise<TabSummary[]> {
+    const def = getConsoleDefinition(consoleName);
+    if (!def?.gameTabsPlatformId) return [];
+    const url = `${BASE_URL}/tabs?platforms=${def.gameTabsPlatformId}${page > 1 ? `&page=${page}` : ''}`;
     const res = await politeFetch(url, {}, this.limiter);
     const html = await res.text();
     return parseGameTabsSearchHtml(html);

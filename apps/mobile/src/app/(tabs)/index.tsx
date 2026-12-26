@@ -5,9 +5,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Image,
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -15,12 +17,28 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import type { DifficultyTier, TabSortOption } from '@vgtab/shared';
-import { FilterChips } from '@/components/FilterChips';
+import {
+  CONSOLE_CATALOG,
+  GENRE_CATALOG,
+  SERIES_CATALOG,
+  getGenreById,
+  getSeriesById,
+  matchesGenre,
+  matchesSeries,
+  type DifficultyTier,
+  type TabSortOption,
+} from '@vgtab/shared';
+import {
+  GenresGrid,
+  SeriesGrid,
+  SystemsGrid,
+} from '@/components/DiscoveryCards';
+import { FilterSheetModal } from '@/components/FilterSheetModal';
 import { TabCard } from '@/components/TabCard';
 import { useLibrary } from '@/context/LibraryContext';
 import {
   clearCacheAndResync,
+  fetchConsoles,
   fetchSyncStatus,
   fetchTabs,
   getApiBaseUrl,
@@ -31,16 +49,23 @@ import {
 } from '@/lib/api';
 import { darkPalette } from '@/theme/tokens';
 
-const CONSOLE_FILTERS = ['All', 'N64', 'SNES', 'NES', 'Genesis', 'GBA', 'PS1', 'PC'];
-const FORMAT_FILTERS = ['All', 'ASCII', 'Guitar Pro'];
-const DIFFICULTY_FILTERS: DifficultyTier[] = ['All', 'Beginner', 'Intermediate', 'Advanced'];
+const APP_ICON_ASSET = require('../../../assets/icon.png');
+
+type BrowseViewMode = 'all' | 'series' | 'systems' | 'genres';
+
+const VIEW_TABS: Array<{ id: BrowseViewMode; label: string }> = [
+  { id: 'all', label: 'All Tabs' },
+  { id: 'series', label: 'Series' },
+  { id: 'systems', label: 'Systems' },
+  { id: 'genres', label: 'Genres' },
+];
+
 const SORT_LABELS: Record<string, TabSortOption> = {
   Default: 'default',
   'Easy → Hard': 'difficulty_asc',
   'Hard → Easy': 'difficulty_desc',
   'Top Rated': 'quality_desc',
 };
-const SORT_CHIPS = Object.keys(SORT_LABELS);
 
 export default function BrowseScreen() {
   const router = useRouter();
@@ -48,12 +73,16 @@ export default function BrowseScreen() {
   const { width } = useWindowDimensions();
   const { isFavorite, toggleFavorite } = useLibrary();
 
+  const [viewMode, setViewMode] = useState<BrowseViewMode>('all');
   const [queryInput, setQueryInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedConsole, setSelectedConsole] = useState('All');
   const [selectedFormat, setSelectedFormat] = useState('All');
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyTier>('All');
   const [selectedSortLabel, setSelectedSortLabel] = useState<string>('Default');
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(60);
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverUrlDraft, setServerUrlDraft] = useState(getApiBaseUrl());
@@ -70,10 +99,24 @@ export default function BrowseScreen() {
     return () => clearTimeout(timer);
   }, [queryInput]);
 
-  // Reset pagination when filters/search change
+  // Typing a search query automatically switches to the results list
+  useEffect(() => {
+    if (debouncedQuery.trim() && viewMode !== 'all') {
+      setViewMode('all');
+    }
+  }, [debouncedQuery, viewMode]);
+
   useEffect(() => {
     setVisibleLimit(60);
-  }, [debouncedQuery, selectedConsole, selectedFormat, selectedDifficulty, selectedSortLabel]);
+  }, [
+    debouncedQuery,
+    selectedConsole,
+    selectedFormat,
+    selectedDifficulty,
+    selectedSortLabel,
+    selectedSeriesId,
+    selectedGenreId,
+  ]);
 
   const selectedSort = SORT_LABELS[selectedSortLabel] ?? 'default';
 
@@ -85,14 +128,28 @@ export default function BrowseScreen() {
       query.state.data?.state === 'syncing' ? 2000 : false,
   });
 
+  const { data: consolesData } = useQuery({
+    queryKey: ['consoles', syncStatus?.totalIndexed ?? 0],
+    queryFn: fetchConsoles,
+    enabled: apiReady,
+  });
+
   const prevTotalRef = useRef<number>(0);
   useEffect(() => {
     if (!syncStatus) return;
     if (syncStatus.totalIndexed > prevTotalRef.current) {
       prevTotalRef.current = syncStatus.totalIndexed;
       queryClient.invalidateQueries({ queryKey: ['tabs'] });
+      queryClient.invalidateQueries({ queryKey: ['consoles'] });
     }
   }, [syncStatus, queryClient]);
+
+  // Lightweight unfiltered sample for instant Series / Genre cached counts
+  const { data: summaryCatalog } = useQuery({
+    queryKey: ['tabs-count-sample', syncStatus?.totalIndexed ?? 0],
+    queryFn: () => fetchTabs({ limit: 200 }),
+    enabled: apiReady && (viewMode === 'series' || viewMode === 'genres'),
+  });
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: [
@@ -102,6 +159,8 @@ export default function BrowseScreen() {
       selectedFormat,
       selectedDifficulty,
       selectedSort,
+      selectedSeriesId,
+      selectedGenreId,
       visibleLimit,
     ],
     enabled: apiReady,
@@ -110,6 +169,8 @@ export default function BrowseScreen() {
         q: debouncedQuery,
         console: selectedConsole,
         format: selectedFormat,
+        series: selectedSeriesId ?? undefined,
+        genre: selectedGenreId ?? undefined,
         difficulty: selectedDifficulty,
         sort: selectedSort,
         limit: visibleLimit,
@@ -122,6 +183,7 @@ export default function BrowseScreen() {
     setServerModalOpen(false);
     await queryClient.invalidateQueries({ queryKey: ['tabs'] });
     await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
+    await queryClient.invalidateQueries({ queryKey: ['consoles'] });
   };
 
   const handleManualSync = async () => {
@@ -131,6 +193,15 @@ export default function BrowseScreen() {
     } catch {
       // Non-fatal
     }
+  };
+
+  const handleResetFilters = () => {
+    setSelectedConsole('All');
+    setSelectedFormat('All');
+    setSelectedDifficulty('All');
+    setSelectedSortLabel('Default');
+    setSelectedSeriesId(null);
+    setSelectedGenreId(null);
   };
 
   const gtSync = syncStatus?.sources.find((s) => s.source === 'gametabs.net');
@@ -146,15 +217,87 @@ export default function BrowseScreen() {
           ? `${syncStatus.totalIndexed} cached`
           : 'Ready';
 
-  const numColumns = width >= 860 ? 2 : 1;
+  const listCols = width >= 860 ? 2 : 1;
+  const gridCols = width >= 980 ? 4 : width >= 640 ? 3 : 2;
 
   const consoleOptions = useMemo(() => {
-    const set = new Set<string>(CONSOLE_FILTERS);
-    for (const tab of data?.tabs ?? []) {
-      if (tab.console) set.add(tab.console);
+    return ['All', ...CONSOLE_CATALOG.map((c) => c.name)];
+  }, []);
+
+  const seriesCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    const sample = summaryCatalog?.tabs ?? [];
+    for (const s of SERIES_CATALOG) {
+      out[s.id] = sample.filter((t) => matchesSeries(t, s)).length;
     }
-    return Array.from(set);
-  }, [data]);
+    return out;
+  }, [summaryCatalog]);
+
+  const genreCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    const sample = summaryCatalog?.tabs ?? [];
+    for (const g of GENRE_CATALOG) {
+      out[g.id] = sample.filter((t) => matchesGenre(t, g)).length;
+    }
+    return out;
+  }, [summaryCatalog]);
+
+  const activeSeries = selectedSeriesId ? getSeriesById(selectedSeriesId) : undefined;
+  const activeGenre = selectedGenreId ? getGenreById(selectedGenreId) : undefined;
+
+  const activeFilterChips = useMemo(() => {
+    const chips: Array<{ key: string; label: string; onClear: () => void }> = [];
+    if (selectedConsole !== 'All') {
+      chips.push({
+        key: 'console',
+        label: selectedConsole,
+        onClear: () => setSelectedConsole('All'),
+      });
+    }
+    if (activeSeries) {
+      chips.push({
+        key: 'series',
+        label: activeSeries.shortLabel,
+        onClear: () => setSelectedSeriesId(null),
+      });
+    }
+    if (activeGenre) {
+      chips.push({
+        key: 'genre',
+        label: activeGenre.name,
+        onClear: () => setSelectedGenreId(null),
+      });
+    }
+    if (selectedFormat !== 'All') {
+      chips.push({
+        key: 'format',
+        label: selectedFormat,
+        onClear: () => setSelectedFormat('All'),
+      });
+    }
+    if (selectedDifficulty !== 'All') {
+      chips.push({
+        key: 'difficulty',
+        label: selectedDifficulty,
+        onClear: () => setSelectedDifficulty('All'),
+      });
+    }
+    if (selectedSortLabel !== 'Default') {
+      chips.push({
+        key: 'sort',
+        label: selectedSortLabel,
+        onClear: () => setSelectedSortLabel('Default'),
+      });
+    }
+    return chips;
+  }, [
+    selectedConsole,
+    activeSeries,
+    activeGenre,
+    selectedFormat,
+    selectedDifficulty,
+    selectedSortLabel,
+  ]);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
@@ -162,13 +305,11 @@ export default function BrowseScreen() {
         {/* Header */}
         <View style={styles.header}>
           <View style={styles.brandRow}>
-            <View style={styles.logoMark}>
-              <Ionicons name="musical-notes" size={18} color="#0B0E14" />
-            </View>
+            <Image source={APP_ICON_ASSET} style={styles.logoImage} />
             <View>
               <Text style={styles.brandTitle}>VGTab</Text>
               <Text style={styles.brandSubtitle}>
-                Video Game Guitar Tab Library
+                Retro &amp; Modern VGM Guitar Tabs
               </Text>
             </View>
           </View>
@@ -215,7 +356,7 @@ export default function BrowseScreen() {
           <TextInput
             value={queryInput}
             onChangeText={setQueryInput}
-            placeholder="Search games, songs, or composers…"
+            placeholder="Search songs, games, or systems (typos OK)…"
             placeholderTextColor={darkPalette.textMuted}
             style={styles.searchInput}
             autoCorrect={false}
@@ -235,36 +376,91 @@ export default function BrowseScreen() {
           ) : null}
         </View>
 
-        {/* Filter Chips */}
-        <View style={styles.filters}>
-          <FilterChips
-            items={consoleOptions}
-            selected={selectedConsole}
-            onSelect={setSelectedConsole}
-            accessibilityLabel="Filter by console"
-          />
-          <FilterChips
-            items={FORMAT_FILTERS}
-            selected={selectedFormat}
-            onSelect={setSelectedFormat}
-            accessibilityLabel="Filter by format"
-          />
-          <FilterChips
-            items={DIFFICULTY_FILTERS}
-            selected={selectedDifficulty}
-            onSelect={(item) => setSelectedDifficulty(item as DifficultyTier)}
-            accessibilityLabel="Filter by difficulty"
-          />
-          <FilterChips
-            items={SORT_CHIPS}
-            selected={selectedSortLabel}
-            onSelect={setSelectedSortLabel}
-            accessibilityLabel="Sort tabs"
-          />
+        {/* Compact Segmented Navigation Tabs */}
+        <View style={styles.segmentedBar}>
+          {VIEW_TABS.map((tab) => {
+            const active = viewMode === tab.id;
+            return (
+              <Pressable
+                key={tab.id}
+                onPress={() => setViewMode(tab.id)}
+                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    active && styles.segmentTextActive,
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
+        {/* Slim Filter Bar (All Tabs view only — reclaims ~120px vertical space!) */}
+        {viewMode === 'all' ? (
+          <View style={styles.filterBarRow}>
+            <Pressable
+              onPress={() => setFilterSheetOpen(true)}
+              style={[
+                styles.filterTrigger,
+                activeFilterChips.length > 0 && styles.filterTriggerActive,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Open filters and sort"
+            >
+              <Ionicons
+                name="options-outline"
+                size={15}
+                color={
+                  activeFilterChips.length > 0
+                    ? '#120F0C'
+                    : darkPalette.accent
+                }
+              />
+              <Text
+                style={[
+                  styles.filterTriggerText,
+                  activeFilterChips.length > 0 && styles.filterTriggerTextActive,
+                ]}
+              >
+                {activeFilterChips.length > 0
+                  ? `Filters (${activeFilterChips.length})`
+                  : 'Filters'}
+              </Text>
+            </Pressable>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.activeChipsScroll}
+            >
+              {activeFilterChips.length === 0 ? (
+                <Text style={styles.filterHint}>
+                  All systems · Any format · Any difficulty
+                </Text>
+              ) : (
+                activeFilterChips.map((chip) => (
+                  <Pressable
+                    key={chip.key}
+                    onPress={chip.onClear}
+                    style={styles.activeChip}
+                  >
+                    <Text style={styles.activeChipText}>{chip.label}</Text>
+                    <Ionicons name="close" size={13} color={darkPalette.accent} />
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        ) : null}
+
         {/* Partial source warning banner */}
-        {data?.warnings?.length ? (
+        {viewMode === 'all' && data?.warnings?.length ? (
           <View style={styles.warningBanner}>
             <Ionicons name="warning-outline" size={15} color={darkPalette.warning} />
             <Text style={styles.warningText} numberOfLines={2}>
@@ -273,8 +469,41 @@ export default function BrowseScreen() {
           </View>
         ) : null}
 
-        {/* Content */}
-        {isLoading ? (
+        {/* Main Content Switcher */}
+        {viewMode === 'systems' ? (
+          <SystemsGrid
+            consoles={consolesData ?? []}
+            numColumns={gridCols}
+            onSelectConsole={(name) => {
+              setSelectedConsole(name);
+              setSelectedSeriesId(null);
+              setSelectedGenreId(null);
+              setViewMode('all');
+            }}
+          />
+        ) : viewMode === 'series' ? (
+          <SeriesGrid
+            numColumns={gridCols}
+            seriesCounts={seriesCounts}
+            onSelectSeries={(id) => {
+              setSelectedSeriesId(id);
+              setSelectedGenreId(null);
+              setSelectedConsole('All');
+              setViewMode('all');
+            }}
+          />
+        ) : viewMode === 'genres' ? (
+          <GenresGrid
+            numColumns={gridCols}
+            genreCounts={genreCounts}
+            onSelectGenre={(id) => {
+              setSelectedGenreId(id);
+              setSelectedSeriesId(null);
+              setSelectedConsole('All');
+              setViewMode('all');
+            }}
+          />
+        ) : isLoading ? (
           <View style={styles.center}>
             <ActivityIndicator size="small" color={darkPalette.accent} />
             <Text style={styles.centerText}>Loading tabs…</Text>
@@ -284,7 +513,7 @@ export default function BrowseScreen() {
             <Ionicons name="cloud-offline-outline" size={30} color={darkPalette.warning} />
             <Text style={styles.emptyTitle}>Cannot reach VGTab API</Text>
             <Text style={styles.centerText}>
-              Target: {getApiBaseUrl()}{'\n'}Set your PC LAN IP (e.g. http://192.168.1.219:8787) or use Favorites offline.
+              Target: {getApiBaseUrl()}{'\n'}Set your PC LAN IP or switch to Standalone On-Device Mode.
             </Text>
             <View style={styles.offlineActions}>
               <Pressable onPress={() => refetch()} style={styles.retryBtn}>
@@ -316,12 +545,12 @@ export default function BrowseScreen() {
           </View>
         ) : (
           <FlatList
-            key={`cols-${numColumns}`}
+            key={`cols-${listCols}`}
             data={data?.tabs ?? []}
-            numColumns={numColumns}
+            numColumns={listCols}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.listContent}
-            columnWrapperStyle={numColumns > 1 ? styles.columnWrap : undefined}
+            columnWrapperStyle={listCols > 1 ? styles.columnWrap : undefined}
             ListHeaderComponent={
               <Text style={styles.resultCount}>
                 {data?.hasMore
@@ -347,12 +576,17 @@ export default function BrowseScreen() {
                 <Ionicons name="search-outline" size={28} color={darkPalette.textMuted} />
                 <Text style={styles.emptyTitle}>No matching tabs</Text>
                 <Text style={styles.centerText}>
-                  Try clearing a filter chip or searching another game title.
+                  Try clearing a filter chip or searching another game or system.
                 </Text>
+                {activeFilterChips.length > 0 ? (
+                  <Pressable onPress={handleResetFilters} style={styles.retryBtn}>
+                    <Text style={styles.retryText}>Clear Filters</Text>
+                  </Pressable>
+                ) : null}
               </View>
             }
             renderItem={({ item }) => (
-              <View style={numColumns > 1 ? styles.gridItem : styles.fullItem}>
+              <View style={listCols > 1 ? styles.gridItem : styles.fullItem}>
                 <TabCard
                   tab={item}
                   isFavorite={isFavorite(item.id)}
@@ -369,6 +603,22 @@ export default function BrowseScreen() {
           />
         )}
       </View>
+
+      {/* Filter & Sort Bottom Sheet */}
+      <FilterSheetModal
+        visible={filterSheetOpen}
+        onClose={() => setFilterSheetOpen(false)}
+        consoleOptions={consoleOptions}
+        selectedConsole={selectedConsole}
+        onSelectConsole={setSelectedConsole}
+        selectedFormat={selectedFormat}
+        onSelectFormat={setSelectedFormat}
+        selectedDifficulty={selectedDifficulty}
+        onSelectDifficulty={setSelectedDifficulty}
+        selectedSortLabel={selectedSortLabel}
+        onSelectSortLabel={setSelectedSortLabel}
+        onReset={handleResetFilters}
+      />
 
       {/* Backend Mode / Server URL Modal */}
       <Modal
@@ -408,6 +658,7 @@ export default function BrowseScreen() {
                   setServerModalOpen(false);
                   await queryClient.invalidateQueries({ queryKey: ['tabs'] });
                   await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
+                  await queryClient.invalidateQueries({ queryKey: ['consoles'] });
                 }}
                 style={styles.clearCacheBtn}
               >
@@ -447,8 +698,8 @@ const styles = StyleSheet.create({
     maxWidth: 1080,
     alignSelf: 'center',
     paddingHorizontal: 14,
-    paddingTop: 12,
-    gap: 10,
+    paddingTop: 10,
+    gap: 9,
   },
   header: {
     flexDirection: 'row',
@@ -461,13 +712,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  logoMark: {
-    width: 36,
-    height: 36,
+  logoImage: {
+    width: 38,
+    height: 38,
     borderRadius: 10,
-    backgroundColor: darkPalette.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: darkPalette.border,
   },
   brandTitle: {
     fontSize: 20,
@@ -476,7 +726,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
   },
   brandSubtitle: {
-    fontSize: 12,
+    fontSize: 11,
     color: darkPalette.textMuted,
   },
   statusPill: {
@@ -509,16 +759,92 @@ const styles = StyleSheet.create({
     borderColor: darkPalette.border,
     borderRadius: 12,
     paddingHorizontal: 12,
-    height: 44,
+    height: 42,
   },
   searchInput: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 14,
     color: darkPalette.text,
     paddingVertical: 0,
   },
-  filters: {
+  segmentedBar: {
+    flexDirection: 'row',
+    backgroundColor: darkPalette.surface,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+    borderRadius: 12,
+    padding: 3,
+    gap: 3,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentBtnActive: {
+    backgroundColor: darkPalette.accent,
+  },
+  segmentText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: darkPalette.textMuted,
+  },
+  segmentTextActive: {
+    color: '#120F0C',
+  },
+  filterBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  filterTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: darkPalette.accent,
+    backgroundColor: darkPalette.accentSoft,
+  },
+  filterTriggerActive: {
+    backgroundColor: darkPalette.accent,
+  },
+  filterTriggerText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: darkPalette.accent,
+  },
+  filterTriggerTextActive: {
+    color: '#120F0C',
+  },
+  activeChipsScroll: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
+  },
+  filterHint: {
+    fontSize: 12,
+    color: darkPalette.textMuted,
+  },
+  activeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: darkPalette.accent,
+    backgroundColor: darkPalette.accentSoft,
+  },
+  activeChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: darkPalette.accent,
   },
   warningBanner: {
     flexDirection: 'row',
@@ -529,7 +855,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: darkPalette.warningSoft,
     borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.3)',
+    borderColor: 'rgba(251, 146, 60, 0.35)',
   },
   warningText: {
     fontSize: 12,
@@ -680,7 +1006,7 @@ const styles = StyleSheet.create({
   modalBtnPrimaryText: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#0B0E14',
+    color: '#120F0C',
   },
   clearCacheBtn: {
     flexDirection: 'row',
@@ -690,7 +1016,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.35)',
+    borderColor: 'rgba(251, 146, 60, 0.35)',
     backgroundColor: darkPalette.warningSoft,
   },
   clearCacheText: {

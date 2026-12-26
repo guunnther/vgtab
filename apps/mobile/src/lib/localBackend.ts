@@ -1,13 +1,22 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import {
+  CONSOLE_CATALOG,
   estimateAsciiDifficulty,
+  filterFuzzyGameMatches,
+  getConsoleDefinition,
   getDifficultyRangeForTier,
+  getGenreById,
+  getSeriesById,
   isGuitarProFormat,
+  matchesGenre,
+  matchesSeries,
   normalizeConsole,
   normalizeDifficulty,
   normalizeQualityRating,
+  resolveConsoleAlias,
   scoreSearchMatch,
   sortTabs,
+  type ConsoleSummary,
   type DifficultyTier,
   type SyncStatusResponse,
   type TabFormat,
@@ -851,10 +860,33 @@ class LocalMobileBackend {
     return this.getSyncStatus();
   }
 
+  async listConsoles(): Promise<ConsoleSummary[]> {
+    await this.ensureInitialized();
+    const counts = new Map<string, number>();
+    for (const tab of this.catalog.values()) {
+      const k = tab.console.toLowerCase();
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return CONSOLE_CATALOG.map((def) => ({
+      name: def.name,
+      count: counts.get(def.name.toLowerCase()) ?? 0,
+    }));
+  }
+
+  getAllCatalogSummaries(): TabSummary[] {
+    return Array.from(this.catalog.values());
+  }
+
+  private fetchedPlatforms = new Set<string>();
+  private fetchedSeries = new Set<string>();
+  private fetchedFuzzyQueries = new Set<string>();
+
   async searchTabs(params: {
     q?: string;
     console?: string;
     format?: string;
+    series?: string;
+    genre?: string;
     difficulty?: DifficultyTier;
     sort?: TabSortOption;
     limit?: number;
@@ -863,9 +895,65 @@ class LocalMobileBackend {
     await this.ensureInitialized();
     const q = (params.q ?? '').trim();
     const warnings: string[] = [];
+    const seriesDef = params.series ? getSeriesById(params.series) : undefined;
+    const genreDef = params.genre ? getGenreById(params.genre) : undefined;
 
-    // For keyword searches, augment local index with live gametabs/nesgametabs hits
+    // 1. Live on-demand fetch when user opens a system with < 5 cached tabs
+    if (!q && params.console && params.console !== 'All') {
+      const consoleDef = getConsoleDefinition(params.console);
+      const cachedCount = Array.from(this.catalog.values()).filter(
+        (t) => t.console.toLowerCase() === params.console!.toLowerCase(),
+      ).length;
+      if (
+        cachedCount < 5 &&
+        consoleDef?.gameTabsPlatformId &&
+        !this.fetchedPlatforms.has(consoleDef.name.toLowerCase())
+      ) {
+        this.fetchedPlatforms.add(consoleDef.name.toLowerCase());
+        try {
+          const res = await politeFetch(
+            `${GT_BASE}/tabs?platforms=${consoleDef.gameTabsPlatformId}`,
+          );
+          const html = await res.text();
+          const items = parseGameTabsListingHtml(html);
+          if (items.length > 0) {
+            this.upsertMetadata(items);
+            await this.persistCatalog();
+          }
+        } catch {
+          warnings.push(`Could not load live ${consoleDef.name} tabs; showing cached matches.`);
+        }
+      }
+    }
+
+    // 2. Live on-demand fetch when user opens a sparse series card
+    if (!q && seriesDef && !this.fetchedSeries.has(seriesDef.id)) {
+      const cachedCount = Array.from(this.catalog.values()).filter((t) =>
+        matchesSeries(t, seriesDef),
+      ).length;
+      if (cachedCount < 5) {
+        this.fetchedSeries.add(seriesDef.id);
+        try {
+          const res = await politeFetch(
+            `${GT_BASE}/tabs?search=${encodeURIComponent(seriesDef.searchQuery)}`,
+          );
+          const html = await res.text();
+          const items = parseGameTabsListingHtml(html);
+          if (items.length > 0) {
+            this.upsertMetadata(items);
+            await this.persistCatalog();
+          }
+        } catch {
+          warnings.push(`Could not load live ${seriesDef.name} tabs; showing cached matches.`);
+        }
+      }
+    }
+
+    // 3. For keyword searches: augment with live keyword search, console alias fetch,
+    //    AND gametabs.net /api/games/ fuzzy lookup ("baiten katos" -> "Baten Kaitos").
     if (q) {
+      const lowerQ = q.toLowerCase();
+      const consoleAlias = resolveConsoleAlias(q);
       const outcomes = await Promise.allSettled([
         (async () => {
           const res = await politeFetch(`${GT_BASE}/tabs?search=${encodeURIComponent(q)}`);
@@ -876,6 +964,49 @@ class LocalMobileBackend {
             await this.persistCatalog();
           }
         })(),
+        !this.fetchedFuzzyQueries.has(lowerQ) && q.length >= 3
+          ? (async () => {
+              this.fetchedFuzzyQueries.add(lowerQ);
+              const res = await politeFetch(
+                `${GT_BASE}/api/games/?search=${encodeURIComponent(q)}`,
+              );
+              const data = (await res.json()) as {
+                results?: Array<{ id: number; slug: string; name: string }>;
+              };
+              const matches = filterFuzzyGameMatches(
+                q,
+                (data.results ?? []).filter((g) => g.slug && g.name),
+                2,
+              );
+              for (const g of matches) {
+                const gameRes = await politeFetch(
+                  `${GT_BASE}/tabs/${encodeURIComponent(g.slug)}`,
+                );
+                const gameHtml = await gameRes.text();
+                const items = parseGameTabsListingHtml(gameHtml);
+                if (items.length > 0) {
+                  this.upsertMetadata(items);
+                  await this.persistCatalog();
+                }
+              }
+            })()
+          : Promise.resolve(),
+        consoleAlias && !this.fetchedPlatforms.has(consoleAlias.toLowerCase())
+          ? (async () => {
+              const def = getConsoleDefinition(consoleAlias);
+              if (!def?.gameTabsPlatformId) return;
+              this.fetchedPlatforms.add(consoleAlias.toLowerCase());
+              const res = await politeFetch(
+                `${GT_BASE}/tabs?platforms=${def.gameTabsPlatformId}`,
+              );
+              const html = await res.text();
+              const items = parseGameTabsListingHtml(html);
+              if (items.length > 0) {
+                this.upsertMetadata(items);
+                await this.persistCatalog();
+              }
+            })()
+          : Promise.resolve(),
         params.console && params.console !== 'All' && params.console !== 'NES'
           ? Promise.resolve()
           : (async () => {
@@ -915,6 +1046,7 @@ class LocalMobileBackend {
       for (const out of outcomes) {
         if (out.status === 'rejected') {
           warnings.push('Live search partially unavailable; showing cached matches.');
+          break;
         }
       }
     }
@@ -934,6 +1066,8 @@ class LocalMobileBackend {
           return false;
         }
       }
+      if (seriesDef && !matchesSeries(tab, seriesDef)) return false;
+      if (genreDef && !matchesGenre(tab, genreDef)) return false;
       if (tierRange.min !== undefined) {
         if (tab.difficulty === null || tab.difficulty < tierRange.min) return false;
       }

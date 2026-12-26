@@ -22,10 +22,14 @@ export type PlaybackTechnique =
   | 'hammer'
   | 'pull'
   | 'slide'
+  | 'tap'
   | 'bend'
+  | 'bend_release'
   | 'harmonic'
+  | 'pinch_harmonic'
   | 'dead'
-  | 'vibrato';
+  | 'vibrato'
+  | 'ghost';
 
 export interface PlaybackNote {
   /** 0-based index into staff.strings (0 = top/highest string e.g. high e) */
@@ -34,6 +38,12 @@ export interface PlaybackNote {
   alphaString: number;
   fret: number;
   technique: PlaybackTechnique;
+  /** Quarter-tones for bend/release targets (e.g. whole step = 4, half step = 2) */
+  bendValue?: number;
+  /** True when palm-muted (from `PM---|` annotation row above staff) */
+  palmMute?: boolean;
+  /** True when allowed to ring (from `L` / `let ring---|` marker) */
+  letRing?: boolean;
 }
 
 export interface PlaybackEvent {
@@ -62,6 +72,13 @@ export interface PlaybackMetadata {
   tuning: string[];
 }
 
+export interface BarCursorAnchor {
+  /** Normalized progress within the bar (0..1) */
+  progress: number;
+  /** Exact character column in the original measure */
+  col: number;
+}
+
 export interface BarStaffMapping {
   staffIndex: number;
   measureIndex: number;
@@ -69,6 +86,8 @@ export interface BarStaffMapping {
   startCol: number;
   /** Exclusive end column within the original measure */
   endCol: number;
+  /** Exact event-synced tick-to-column anchors preventing jumps across blank space */
+  anchors: BarCursorAnchor[];
 }
 
 export interface CompiledAsciiPlayback {
@@ -246,22 +265,113 @@ function quantizeToSixteenthUnits(
   return best;
 }
 
-function detectTechnique(row: string, startCol: number, endCol: number): PlaybackTechnique {
-  const before = startCol > 0 ? row[startCol - 1] ?? '' : '';
-  const after = row[endCol] ?? '';
+interface StaffAnnotationSpans {
+  palmMute: Array<[number, number]>;
+  letRing: Array<[number, number]>;
+  naturalHarmonic: Array<[number, number]>;
+  pinchHarmonic: Array<[number, number]>;
+}
 
-  if (before === '<' && after === '>') return 'harmonic';
-  if (after === 'h' || after === 'H') return 'hammer';
-  if (after === 'p' || after === 'P') return 'pull';
-  if (after === '/' || after === '\\') return 'slide';
-  if (after === 'b' || after === 'B') return 'bend';
-  if (after === '~') return 'vibrato';
-  return 'normal';
+function emptyAnnotations(): StaffAnnotationSpans {
+  return { palmMute: [], letRing: [], naturalHarmonic: [], pinchHarmonic: [] };
+}
+
+function isColumnInSpans(col: number, spans: Array<[number, number]>): boolean {
+  return spans.some(([s, e]) => col >= s && col < e);
+}
+
+/**
+ * Scan prose lines immediately above a staff block for aligned expression spans
+ * such as `PM------|`, `P.M.----|`, `let ring----|`, `L------|`, `NH---|`, `PH---|`.
+ */
+function parseAnnotationLine(
+  line: string,
+  target: StaffAnnotationSpans,
+  prefixWidth = 2,
+): void {
+  // Don't mistake prose lines like "Tempo: 128 BPM" for palm-mute/harmonic rows
+  if (/^\s*(tempo|bpm|tuning|capo|song|game|artist|composer|arranged|transcribed|tabbed|title)\s*[:=]/i.test(line)) {
+    return;
+  }
+  const pipeIdx = line.indexOf('|');
+  const isStaffAligned = pipeIdx >= 0 && pipeIdx <= 4;
+  const startShift = isStaffAligned ? -(pipeIdx + 1) : -prefixWidth;
+
+  const patterns: Array<{ regex: RegExp; bucket: keyof StaffAnnotationSpans }> = [
+    { regex: /(?:^|[\s|])(P\.?M\.?[-_~=.]{1,}\|?)/gi, bucket: 'palmMute' },
+    { regex: /(?:^|[\s|])(let\s+ring[-_~=.]{0,}\|?)/gi, bucket: 'letRing' },
+    { regex: /(?:^|[\s|])(L[-_~=.]{2,}\|?)/g, bucket: 'letRing' },
+    { regex: /(?:^|[\s|])(N\.?H\.?[-_~=.]{1,}\|?)/gi, bucket: 'naturalHarmonic' },
+    { regex: /(?:^|[\s|])((?:P\.?H\.?|A\.?H\.?)[-_~=.]{1,}\|?)/gi, bucket: 'pinchHarmonic' },
+  ];
+  for (const { regex, bucket } of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(line)) !== null) {
+      const token = m[1];
+      const tokenOffset = m.index + m[0].indexOf(token);
+      const start = Math.max(0, tokenOffset + startShift);
+      const end = Math.max(start + 1, tokenOffset + token.length + startShift);
+      target[bucket].push([start, end]);
+    }
+  }
+}
+
+function detectTechnique(
+  row: string,
+  startCol: number,
+  endCol: number,
+  fret: number,
+): { technique: PlaybackTechnique; bendValue?: number; letRing?: boolean } {
+  const before = startCol > 0 ? row[startCol - 1] ?? '' : '';
+  const before2 = startCol > 1 ? row[startCol - 2] ?? '' : '';
+  const after = row[endCol] ?? '';
+  const afterRest = row.slice(endCol);
+
+  const letRing = after === 'L' || after === 'l' || (afterRest.length >= 2 && afterRest.startsWith('~L'));
+
+  // Harmonics: natural `<12>` or pinch/artificial `[5]` / `*`
+  if (before === '<' && after === '>') return { technique: 'harmonic', letRing };
+  if (before === '[' && after === ']') return { technique: 'pinch_harmonic', letRing };
+  if (after === '*') return { technique: 'pinch_harmonic', letRing };
+
+  // Right-hand tapping: `t12` or `5t12`
+  if (before === 't' || before === 'T') return { technique: 'tap', letRing };
+
+  // Ghost / grace note: `g5` or `(5)`
+  if (before === 'g' || before === 'G' || (before === '(' && after === ')' && before2 !== ' ')) {
+    return { technique: 'ghost', letRing };
+  }
+
+  // Bend & optional target / release: `7b9r7`, `7b9`, `7b`
+  if (after === 'b' || after === 'B') {
+    const targetMatch = afterRest.match(/^[bB](\d{1,2})(r\d{1,2})?/i);
+    if (targetMatch) {
+      const targetFret = Number(targetMatch[1]);
+      const diff = Number.isFinite(targetFret) ? targetFret - fret : 2;
+      const bendValue = Math.max(1, Math.min(8, Math.abs(diff) * 2 || 4));
+      if (targetMatch[2]) {
+        return { technique: 'bend_release', bendValue, letRing };
+      }
+      return { technique: 'bend', bendValue, letRing };
+    }
+    return { technique: 'bend', bendValue: 4, letRing };
+  }
+
+  if (after === 'h' || after === 'H') return { technique: 'hammer', letRing };
+  if (after === 'p' || after === 'P') return { technique: 'pull', letRing };
+  if (after === '/' || after === '\\' || after === 's' || after === 'S') {
+    return { technique: 'slide', letRing };
+  }
+  if (after === 't' || after === 'T') return { technique: 'tap', letRing };
+  if (after === '~' || after === 'v' || after === 'V') return { technique: 'vibrato', letRing };
+  return { technique: 'normal', letRing };
 }
 
 function extractRawMeasureEvents(
   staff: StaffBlock,
   measure: string[],
+  annotations: StaffAnnotationSpans,
+  measureOffsetCols: number,
 ): { rawEvents: RawMeasureEvent[]; width: number } {
   const numStrings = staff.strings.length;
   const width = Math.max(...measure.map((r) => r.length), 0);
@@ -273,6 +383,11 @@ function extractRawMeasureEvents(
   while (col < width) {
     const notes: PlaybackNote[] = [];
     let maxStep = 1;
+    const globalCol = measureOffsetCols + col;
+    const isPalmMuted = isColumnInSpans(globalCol, annotations.palmMute);
+    const isLetRingSpan = isColumnInSpans(globalCol, annotations.letRing);
+    const isNhSpan = isColumnInSpans(globalCol, annotations.naturalHarmonic);
+    const isPhSpan = isColumnInSpans(globalCol, annotations.pinchHarmonic);
 
     for (let s = 0; s < numStrings; s++) {
       const row = measure[s] ?? '';
@@ -285,6 +400,7 @@ function extractRawMeasureEvents(
           alphaString: s + 1,
           fret: 0,
           technique: 'dead',
+          palmMute: isPalmMuted || undefined,
         });
         continue;
       }
@@ -300,11 +416,21 @@ function extractRawMeasureEvents(
         }
         const fret = Number(row.slice(col, end));
         if (Number.isFinite(fret) && fret >= 0 && fret <= 24) {
+          const detected = detectTechnique(row, col, end, fret);
+          const technique =
+            detected.technique === 'normal' && isNhSpan
+              ? 'harmonic'
+              : detected.technique === 'normal' && isPhSpan
+                ? 'pinch_harmonic'
+                : detected.technique;
           notes.push({
             stringIndex: s,
             alphaString: s + 1,
             fret,
-            technique: detectTechnique(row, col, end),
+            technique,
+            bendValue: detected.bendValue,
+            palmMute: isPalmMuted || undefined,
+            letRing: detected.letRing || isLetRingSpan || undefined,
           });
           if (end - col > maxStep) maxStep = end - col;
         }
@@ -518,9 +644,16 @@ function formatNoteToken(note: PlaybackNote): string {
 
   if (note.technique === 'hammer' || note.technique === 'pull') effects.push('h');
   else if (note.technique === 'slide') effects.push('sl');
+  else if (note.technique === 'tap') effects.push('tt');
   else if (note.technique === 'harmonic') effects.push('nh');
+  else if (note.technique === 'pinch_harmonic') effects.push('ph');
   else if (note.technique === 'vibrato') effects.push('v');
-  else if (note.technique === 'bend') effects.push('b (0 4)');
+  else if (note.technique === 'ghost') effects.push('g');
+  else if (note.technique === 'bend') effects.push(`b (0 ${note.bendValue ?? 4})`);
+  else if (note.technique === 'bend_release') effects.push(`b (0 ${note.bendValue ?? 4} 0)`);
+
+  if (note.palmMute) effects.push('pm');
+  if (note.letRing) effects.push('lr');
 
   if (effects.length === 0) return base;
   return `${base}{${effects.join(' ')}}`;
@@ -562,10 +695,19 @@ export function compileAsciiToAlphaTex(
   if (!rawContent || !rawContent.trim()) return empty;
 
   const blocks = parseAsciiTab(rawContent);
-  const staves: Array<{ staffIndex: number; staff: StaffBlock }> = [];
+  const staves: Array<{ staffIndex: number; staff: StaffBlock; annotations: StaffAnnotationSpans }> = [];
   blocks.forEach((b, idx) => {
     if (b.type === 'staff') {
-      staves.push({ staffIndex: idx, staff: b });
+      const annotations = emptyAnnotations();
+      const prev = idx > 0 ? blocks[idx - 1] : null;
+      if (prev && prev.type === 'text') {
+        const prefixWidth = Math.max(...b.strings.map((s) => s.length), 1) + 1;
+        // Inspect the last 2 text lines immediately above the staff for aligned markers
+        for (const line of prev.lines.slice(-2)) {
+          parseAnnotationLine(line, annotations, prefixWidth);
+        }
+      }
+      staves.push({ staffIndex: idx, staff: b, annotations });
     }
   });
 
@@ -578,12 +720,19 @@ export function compileAsciiToAlphaTex(
   const program = options.program ?? GUITAR_VOICES[0].program;
 
   const parsedMeasures: ParsedFullMeasure[] = [];
-  for (const { staffIndex, staff } of staves) {
+  for (const { staffIndex, staff, annotations } of staves) {
     // Only compile staves matching primary string count so alphaTex stays valid
     if (staff.strings.length !== firstStringCount) continue;
 
+    let runningOffset = 0;
     for (let mIdx = 0; mIdx < staff.measures.length; mIdx++) {
-      const { rawEvents, width } = extractRawMeasureEvents(staff, staff.measures[mIdx]);
+      const { rawEvents, width } = extractRawMeasureEvents(
+        staff,
+        staff.measures[mIdx],
+        annotations,
+        runningOffset,
+      );
+      runningOffset += width + 1; // +1 for '|' bar separator
       if (rawEvents.length === 0) continue;
       parsedMeasures.push({
         staffIndex,
@@ -619,6 +768,25 @@ export function compileAsciiToAlphaTex(
       const tsPrefix = tsKey !== lastTsKey ? `\\ts ${ts.num} ${ts.denom} ` : '';
       lastTsKey = tsKey;
 
+      // Build exact tick-to-column anchors so the playhead locks onto each note
+      // and never rockets across trailing blank space at the end of a sparse line.
+      const totalUnitsSafe = Math.max(1, bar.totalUnits);
+      const anchors: BarCursorAnchor[] = [];
+      let cumUnits = 0;
+      for (const ev of bar.events) {
+        anchors.push({
+          progress: cumUnits / totalUnitsSafe,
+          col: ev.columnIndex,
+        });
+        cumUnits += ev.sixteenthUnits ?? 4;
+      }
+      const lastEventCol = bar.events[bar.events.length - 1]?.columnIndex ?? bar.startCol;
+      const activeEndCol = Math.min(
+        bar.endCol,
+        Math.max(lastEventCol + 1, lastEventCol + Math.max(2, medianGap * 2)),
+      );
+      anchors.push({ progress: 1, col: activeEndCol });
+
       playbackMeasures.push({
         staffIndex: pm.staffIndex,
         measureIndex: pm.measureIndex,
@@ -630,6 +798,7 @@ export function compileAsciiToAlphaTex(
         measureIndex: pm.measureIndex,
         startCol: bar.startCol,
         endCol: bar.endCol,
+        anchors,
       });
 
       const tokens = bar.events.map(formatEventToken).join(' ');

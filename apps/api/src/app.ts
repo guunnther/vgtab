@@ -76,6 +76,8 @@ export function createApp(options: CreateAppOptions = {}) {
     const format = c.req.query('format');
     const game = c.req.query('game');
     const source = c.req.query('source');
+    const series = c.req.query('series');
+    const genre = c.req.query('genre');
     const difficulty = c.req.query('difficulty') as
       | 'All'
       | 'Beginner'
@@ -103,6 +105,8 @@ export function createApp(options: CreateAppOptions = {}) {
       format,
       game,
       source,
+      series,
+      genre,
       difficulty,
       minDifficulty: Number.isFinite(minDifficulty) ? minDifficulty : undefined,
       maxDifficulty: Number.isFinite(maxDifficulty) ? maxDifficulty : undefined,

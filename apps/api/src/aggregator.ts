@@ -1,7 +1,10 @@
 import {
+  CONSOLE_CATALOG,
   estimateAsciiDifficulty,
   getDifficultyRangeForTier,
+  getSeriesById,
   isGuitarProFormat,
+  resolveConsoleAlias,
   sortTabs,
   type ConsoleSummary,
   type DifficultyTier,
@@ -11,6 +14,7 @@ import {
   type TabsSearchResponse,
   type UnifiedTab,
 } from '@vgtab/shared';
+import { GameTabsAdapter } from './adapters/gametabs';
 import type { TabSourceAdapter } from './adapters/types';
 import type { TabCacheDB } from './db';
 
@@ -20,6 +24,8 @@ export interface AggregateSearchParams {
   format?: string;
   game?: string;
   source?: string;
+  series?: string;
+  genre?: string;
   difficulty?: DifficultyTier;
   minDifficulty?: number;
   maxDifficulty?: number;
@@ -86,16 +92,74 @@ export class TabAggregator {
     const limit = Math.min(Math.max(params.limit ?? 60, 1), 200);
     const offset = Math.max(params.offset ?? 0, 0);
     const warnings: string[] = [];
+    const seriesDef = params.series ? getSeriesById(params.series) : undefined;
+    const effectiveLiveQuery = q || (seriesDef ? seriesDef.searchQuery : '');
+    const gameTabsAdapter = this.adapters.find(
+      (a): a is GameTabsAdapter => a instanceof GameTabsAdapter,
+    );
 
-    // When browsing (no search text) or filtering offline, serve instantaneously
-    // from the entire indexed SQLite catalog!
-    if (!q || params.offlineOnly) {
+    // On-demand live fetch when user picks a console with 0 (or < 5) cached tabs
+    if (
+      !params.offlineOnly &&
+      !q &&
+      params.console &&
+      params.console !== 'All' &&
+      gameTabsAdapter
+    ) {
+      const existing = this.db.queryCatalog({
+        console: params.console,
+        limit: 5,
+        offset: 0,
+      });
+      if (existing.total < 5) {
+        const cacheKey = `platform_v1:${params.console.toLowerCase()}`;
+        if (!this.db.getCachedSearch(cacheKey, false)) {
+          try {
+            const hits = await gameTabsAdapter.searchByPlatform(params.console, 1);
+            this.db.setCachedSearch(cacheKey, hits);
+            if (hits.length > 0) this.db.upsertCatalogMetadata(hits);
+          } catch (err) {
+            warnings.push(
+              `gametabs.net: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      }
+    }
+
+    // When browsing (no search text, no sparse series) or offline, serve immediately from SQLite
+    if ((!effectiveLiveQuery || params.offlineOnly) || (params.series && !q)) {
+      if (params.series && !q && !params.offlineOnly && gameTabsAdapter) {
+        const existingSeries = this.db.queryCatalog({
+          series: params.series,
+          console: params.console,
+          format: params.format,
+          difficulty: params.difficulty,
+          limit: 10,
+          offset: 0,
+        });
+        if (existingSeries.total < 5 && seriesDef) {
+          const cacheKey = `series_v1:${seriesDef.id}`;
+          if (!this.db.getCachedSearch(cacheKey, false)) {
+            try {
+              const hits = await gameTabsAdapter.search(seriesDef.searchQuery, { limit: 60 });
+              this.db.setCachedSearch(cacheKey, hits);
+              if (hits.length > 0) this.db.upsertCatalogMetadata(hits);
+            } catch {
+              // Fall back to whatever is cached
+            }
+          }
+        }
+      }
+
       const catalog = this.db.queryCatalog({
         q,
         console: params.console,
         format: params.format,
         game: params.game,
         source: params.source,
+        series: params.series,
+        genre: params.genre,
         difficulty: params.difficulty,
         minDifficulty: params.minDifficulty,
         maxDifficulty: params.maxDifficulty,
@@ -114,9 +178,22 @@ export class TabAggregator {
       };
     }
 
-    // With a search query: augment our local index with live search hits from
-    // gametabs.net / nesgametabs.com (persisting newly found metadata into SQLite
-    // so older songs outside the initial recent-tabs index become cached too!).
+    // With a search query: resolve console aliases, live keyword hits, AND
+    // fuzzy game directory lookups (e.g. "baiten katos" -> "Baten Kaitos").
+    const consoleAlias = resolveConsoleAlias(q);
+    if (consoleAlias && gameTabsAdapter) {
+      const cacheKey = `platform_v1:${consoleAlias.toLowerCase()}`;
+      if (!this.db.getCachedSearch(cacheKey, false)) {
+        try {
+          const hits = await gameTabsAdapter.searchByPlatform(consoleAlias, 1);
+          this.db.setCachedSearch(cacheKey, hits);
+          if (hits.length > 0) this.db.upsertCatalogMetadata(hits);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
     const liveAdapters = this.adapters.filter((adapter) => {
       if (adapter.name === 'local-fixtures') return false;
       if (optionsOrSource(params.source)) {
@@ -133,8 +210,8 @@ export class TabAggregator {
       return true;
     });
 
-    const results = await Promise.allSettled(
-      liveAdapters.map(async (adapter) => {
+    const results = await Promise.allSettled([
+      ...liveAdapters.map(async (adapter) => {
         const cacheKey = `search_v3:${adapter.name}:${q.toLowerCase()}`;
         const fresh = this.db.getCachedSearch(cacheKey, false);
         if (fresh) {
@@ -147,7 +224,27 @@ export class TabAggregator {
         }
         return { source: adapter.name, hits };
       }),
-    );
+      ...(gameTabsAdapter
+        ? [
+            (async () => {
+              const cacheKey = `fuzzy_games_v1:${q.toLowerCase()}`;
+              const fresh = this.db.getCachedSearch(cacheKey, false);
+              if (fresh) return { source: 'gametabs-fuzzy', hits: fresh.tabs };
+              const games = await gameTabsAdapter.searchGamesFuzzy(q, 2);
+              const collected: TabSummary[] = [];
+              for (const g of games) {
+                const gameTabs = await gameTabsAdapter.fetchTabsByGameSlug(g.slug);
+                collected.push(...gameTabs);
+              }
+              this.db.setCachedSearch(cacheKey, collected);
+              if (collected.length > 0) {
+                this.db.upsertCatalogMetadata(collected);
+              }
+              return { source: 'gametabs-fuzzy', hits: collected };
+            })(),
+          ]
+        : []),
+    ]);
 
     const sourcesUsed = ['sqlite-index'];
     for (let i = 0; i < results.length; i++) {
@@ -159,7 +256,8 @@ export class TabAggregator {
           outcome.reason instanceof Error
             ? outcome.reason.message
             : String(outcome.reason);
-        warnings.push(`${liveAdapters[i].name}: ${msg}`);
+        const name = liveAdapters[i]?.name ?? 'gametabs.net';
+        warnings.push(`${name}: ${msg}`);
       }
     }
 
@@ -171,6 +269,8 @@ export class TabAggregator {
       format: params.format,
       game: params.game,
       source: params.source,
+      series: params.series,
+      genre: params.genre,
       difficulty: params.difficulty,
       minDifficulty: params.minDifficulty,
       maxDifficulty: params.maxDifficulty,
@@ -315,6 +415,24 @@ export class TabAggregator {
   }
 
   async listConsoles(): Promise<ConsoleSummary[]> {
-    return this.db.listDistinctConsoles();
+    const dbCounts = new Map<string, number>();
+    for (const row of this.db.listDistinctConsoles()) {
+      dbCounts.set(row.name.toLowerCase(), row.count);
+    }
+    const merged: ConsoleSummary[] = [];
+    const seen = new Set<string>();
+    for (const def of CONSOLE_CATALOG) {
+      seen.add(def.name.toLowerCase());
+      merged.push({
+        name: def.name,
+        count: dbCounts.get(def.name.toLowerCase()) ?? 0,
+      });
+    }
+    for (const row of this.db.listDistinctConsoles()) {
+      if (!seen.has(row.name.toLowerCase())) {
+        merged.push(row);
+      }
+    }
+    return merged;
   }
 }

@@ -126,4 +126,51 @@ describe('alphaTab round-trip for compiled ASCII fixtures', () => {
     expect(noteOns[0].tick).toBe(0);
     expect(wrapGap).toBe(internalGap);
   });
+
+  it('compiles extended ASCII symbols (PM, let ring/L, tap, bend-release, slide, PH, ghost)', () => {
+    const raw = [
+      'PM-----------|      let ring----------|',
+      'e|---0--2--3-|--5t12--7b9r7--5s7--[5]-|',
+      'B|-----------|--g5L-------------------|',
+      'G|-----------|------------------------|',
+      'D|-----------|------------------------|',
+      'A|-----------|------------------------|',
+      'E|-----------|------------------------|',
+    ].join('\n');
+
+    const compiled = compileAsciiToAlphaTex(raw, { title: 'Extended Symbols' });
+    expect(compiled.alphaTex).not.toBeNull();
+    const tex = compiled.alphaTex!;
+    expect(tex).toContain('pm');
+    expect(tex).toContain('lr');
+    expect(tex).toContain('tt');
+    expect(tex).toContain('sl');
+    expect(tex).toContain('ph');
+    expect(tex).toContain('b (0 4 0)');
+
+    const importer = new alphaTab.importer.AlphaTexImporter();
+    importer.initFromString(tex, new alphaTab.Settings());
+    const score = importer.readScore();
+    expect(score.masterBars.length).toBe(compiled.totalBars);
+  });
+
+  it('anchors playhead to active note columns so sparse lines do not sprint across blank space', () => {
+    const sparse = [
+      'e|-0--2-----------------------------------------------------|',
+      'B|----------------------------------------------------------|',
+      'G|----------------------------------------------------------|',
+      'D|----------------------------------------------------------|',
+      'A|----------------------------------------------------------|',
+      'E|----------------------------------------------------------|',
+    ].join('\n');
+
+    const compiled = compileAsciiToAlphaTex(sparse, { title: 'Sparse Line' });
+    expect(compiled.barToStaffMap.length).toBe(1);
+    const mapping = compiled.barToStaffMap[0];
+    expect(mapping.anchors.length).toBeGreaterThanOrEqual(3);
+    // Final anchor must stay near the active notes rather than rushing to col 60
+    const lastAnchor = mapping.anchors[mapping.anchors.length - 1];
+    expect(lastAnchor.progress).toBe(1);
+    expect(lastAnchor.col).toBeLessThan(20);
+  });
 });

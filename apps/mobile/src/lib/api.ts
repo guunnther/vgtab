@@ -114,6 +114,8 @@ export interface SearchTabsParams {
   console?: string;
   format?: string;
   source?: string;
+  series?: string;
+  genre?: string;
   difficulty?: DifficultyTier;
   sort?: TabSortOption;
   limit?: number;
@@ -133,6 +135,8 @@ export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSear
     qs.set('format', params.format === 'Guitar Pro' ? 'gp' : params.format.toLowerCase());
   }
   if (params.source && params.source !== 'All') qs.set('source', params.source);
+  if (params.series) qs.set('series', params.series);
+  if (params.genre) qs.set('genre', params.genre);
   if (params.difficulty && params.difficulty !== 'All') qs.set('difficulty', params.difficulty);
   if (params.sort && params.sort !== 'default') qs.set('sort', params.sort);
   if (params.limit) qs.set('limit', String(params.limit));
@@ -216,7 +220,9 @@ export async function fetchGames(consoleFilter?: string): Promise<GamesListRespo
 }
 
 export async function fetchConsoles(): Promise<ConsoleSummary[]> {
-  if (isStandaloneMode()) return [];
+  if (isStandaloneMode()) {
+    return localMobileBackend.listConsoles();
+  }
 
   const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
   const res = await fetch(`${base}/api/consoles`);

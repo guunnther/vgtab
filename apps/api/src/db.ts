@@ -4,7 +4,11 @@ import path from 'node:path';
 import {
   estimateAsciiDifficulty,
   getDifficultyRangeForTier,
+  getGenreById,
+  getSeriesById,
   isGuitarProFormat,
+  matchesGenre,
+  matchesSeries,
   scoreSearchMatch,
   type DifficultyTier,
   type GameSummary,
@@ -410,6 +414,8 @@ export class TabCacheDB {
     format?: string;
     game?: string;
     source?: string;
+    series?: string;
+    genre?: string;
     difficulty?: DifficultyTier;
     minDifficulty?: number;
     maxDifficulty?: number;
@@ -449,6 +455,9 @@ export class TabCacheDB {
     }
 
     const hasQuery = Boolean(params.q && params.q.trim());
+    const seriesDef = params.series ? getSeriesById(params.series) : undefined;
+    const genreDef = params.genre ? getGenreById(params.genre) : undefined;
+    const needsTsFilter = hasQuery || Boolean(seriesDef) || Boolean(genreDef);
 
     const tierRange = params.difficulty
       ? getDifficultyRangeForTier(params.difficulty)
@@ -496,7 +505,7 @@ export class TabCacheDB {
       hasContent: Boolean(row.raw_content || (isGuitarProFormat(row.format) && row.file_url)),
     });
 
-    if (!hasQuery) {
+    if (!needsTsFilter) {
       const countRow = this.db
         .prepare(`SELECT COUNT(*) as count FROM tabs ${whereSql}`)
         .get(...args) as { count: number };
@@ -513,8 +522,7 @@ export class TabCacheDB {
       return { tabs, total, hasMore: offset + tabs.length < total };
     }
 
-    // Lenient / fuzzy search: filter structured columns in SQL, then score in pure TS
-    // so apostrophes ("majoras mask"), accents ("pokemon"), and typos match reliably.
+    // Lenient / fuzzy search & series/genre filters in pure TS
     const candidates = this.db
       .prepare(
         `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, quality_rating, file_url, raw_content
@@ -522,17 +530,22 @@ export class TabCacheDB {
       )
       .all(...args) as TabRow[];
 
-    const query = params.q!.trim();
+    const query = (params.q ?? '').trim();
     const scored: Array<{ tab: TabSummary; score: number }> = [];
     for (const row of candidates) {
       const tab = mapRow(row);
-      const score = scoreSearchMatch(query, tab);
-      if (score > 0) {
+      if (seriesDef && !matchesSeries(tab, seriesDef)) continue;
+      if (genreDef && !matchesGenre(tab, genreDef)) continue;
+      if (hasQuery) {
+        const score = scoreSearchMatch(query, tab);
+        if (score <= 0) continue;
         scored.push({ tab, score });
+      } else {
+        scored.push({ tab, score: 1 });
       }
     }
 
-    if (!params.sort || params.sort === 'default') {
+    if (hasQuery && (!params.sort || params.sort === 'default')) {
       scored.sort((a, b) => b.score - a.score);
     }
 

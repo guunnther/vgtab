@@ -21,6 +21,7 @@ import {
   formatStaffBlock,
   parseAsciiTab,
   reflowStaffWithRanges,
+  type BarCursorAnchor,
   type PlaybackFeel,
   type ReflowChunkMeasureRange,
 } from '@vgtab/shared';
@@ -54,6 +55,20 @@ function formatMs(ms: number): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function interpolateAnchorCol(anchors: BarCursorAnchor[], progress: number): number {
+  if (anchors.length === 0) return 0;
+  if (progress <= anchors[0].progress) return anchors[0].col;
+  for (let i = 1; i < anchors.length; i++) {
+    const prev = anchors[i - 1];
+    const curr = anchors[i];
+    if (progress <= curr.progress) {
+      const span = Math.max(0.0001, curr.progress - prev.progress);
+      return prev.col + ((progress - prev.progress) / span) * (curr.col - prev.col);
+    }
+  }
+  return anchors[anchors.length - 1].col;
 }
 
 export function AsciiTabReader({
@@ -258,8 +273,11 @@ export function AsciiTabReader({
     }
 
     const mapping = compiled.barToStaffMap[activeBarIndex];
-    const barSpan = Math.max(1, mapping.endCol - mapping.startCol);
-    const origCol = mapping.startCol + smoothPlayback.smoothBarProgress * barSpan;
+    const origCol =
+      mapping.anchors && mapping.anchors.length > 0
+        ? interpolateAnchorCol(mapping.anchors, smoothPlayback.smoothBarProgress)
+        : mapping.startCol +
+          smoothPlayback.smoothBarProgress * Math.max(1, mapping.endCol - mapping.startCol);
 
     for (const item of renderedBlocks) {
       if (item.type !== 'staff' || item.blockIndex !== mapping.staffIndex) continue;
@@ -311,7 +329,7 @@ export function AsciiTabReader({
 
   const activeChunkKey = activeCursor?.chunkKey ?? null;
 
-  // Auto-scroll smoothly whenever playback enters a new reflowed chunk
+  // Auto-scroll smoothly only when the active chunk drifts outside the visible band
   useEffect(() => {
     if (!isPlayingAudio || !activeChunkKey) {
       if (!isPlayingAudio) lastScrolledChunkRef.current = null;
@@ -321,8 +339,12 @@ export function AsciiTabReader({
     const targetY = chunkYOffsetsRef.current[activeChunkKey];
     if (typeof targetY === 'number') {
       lastScrolledChunkRef.current = activeChunkKey;
-      const desiredY = Math.max(0, targetY - 72);
-      scrollRef.current?.scrollTo({ y: desiredY, animated: true });
+      const viewTop = scrollOffsetRef.current;
+      const viewBottom = viewTop + Math.max(200, viewportHeightRef.current);
+      if (targetY < viewTop + 24 || targetY > viewBottom - 160) {
+        const desiredY = Math.max(0, targetY - 64);
+        scrollRef.current?.scrollTo({ y: desiredY, animated: true });
+      }
     }
   }, [isPlayingAudio, activeChunkKey]);
 

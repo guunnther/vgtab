@@ -1,3 +1,4 @@
+import { CONSOLE_CATALOG } from './catalog';
 import type { TabSummary } from './types';
 
 /**
@@ -159,12 +160,18 @@ export function scoreSearchMatch(query: string, tab: SearchableTabFields): numbe
   const gameTokens = gameNorm ? gameNorm.split(' ') : [];
   const authorTokens = authorNorm ? authorNorm.split(' ') : [];
   const consoleTokens = consoleNorm ? consoleNorm.split(' ') : [];
+  const consoleDef = CONSOLE_CATALOG.find(
+    (c) => c.name.toLowerCase() === tab.console.toLowerCase(),
+  );
+  const consoleAliasNorm = consoleDef ? normalizeSearchText(consoleDef.aliases.join(' ')) : '';
+  const consoleAliasTokens = consoleAliasNorm ? consoleAliasNorm.split(' ') : [];
 
   let totalScore = 0;
 
   // Big boost for exact normalized phrase match
   if (titleNorm.includes(normQuery)) totalScore += 80;
   else if (gameNorm.includes(normQuery)) totalScore += 60;
+  else if (consoleAliasNorm && consoleAliasNorm.includes(normQuery)) totalScore += 45;
   else if (combinedNorm.includes(normQuery)) totalScore += 40;
   else if (compactQuery.length >= 5 && compactCombined.includes(compactQuery)) {
     totalScore += 35;
@@ -176,7 +183,10 @@ export function scoreSearchMatch(query: string, tab: SearchableTabFields): numbe
     const titleScore = scoreTokenAgainstField(qt, titleNorm, titleTokens, 1.5);
     const gameScore = scoreTokenAgainstField(qt, gameNorm, gameTokens, 1.2);
     const authorScore = scoreTokenAgainstField(qt, authorNorm, authorTokens, 0.7);
-    const consoleScore = scoreTokenAgainstField(qt, consoleNorm, consoleTokens, 0.8);
+    const consoleScore = Math.max(
+      scoreTokenAgainstField(qt, consoleNorm, consoleTokens, 0.8),
+      consoleAliasNorm ? scoreTokenAgainstField(qt, consoleAliasNorm, consoleAliasTokens, 0.85) : 0,
+    );
 
     const best = Math.max(titleScore, gameScore, authorScore, consoleScore);
     if (best === 0) {
@@ -200,4 +210,60 @@ export function scoreSearchMatch(query: string, tab: SearchableTabFields): numbe
   }
 
   return 0;
+}
+
+/**
+ * Filter and rank fuzzy game candidates (e.g. returned from gametabs.net /api/games/?search=)
+ * strictly so genuine typos like "baiten katos" -> "Baten Kaitos" pass while
+ * unrelated noise like "Bartender" or "Kill Me Baby" are rejected.
+ */
+export function filterFuzzyGameMatches<T extends { name: string; slug: string }>(
+  query: string,
+  candidates: T[],
+  limit = 2,
+): T[] {
+  const normQuery = normalizeSearchText(query);
+  const queryTokens = normQuery.split(' ').filter(Boolean);
+  if (queryTokens.length === 0) return [];
+
+  const scored: Array<{ item: T; score: number }> = [];
+  for (const item of candidates) {
+    const nameNorm = normalizeSearchText(item.name);
+    const nameTokens = nameNorm ? nameNorm.split(' ') : [];
+    if (nameTokens.length === 0) continue;
+
+    let score = 0;
+    let allMatched = true;
+    for (const qt of queryTokens) {
+      const s = scoreTokenAgainstField(qt, nameNorm, nameTokens, 1);
+      if (s === 0) {
+        allMatched = false;
+        break;
+      }
+      score += s;
+    }
+
+    if (!allMatched) continue;
+    if (nameNorm === normQuery) score += 100;
+    else if (nameNorm.includes(normQuery)) score += 40;
+    else {
+      // Bonus for tight overall edit distance
+      const wholeDist = damerauLevenshtein(
+        normQuery.replace(/\s+/g, ''),
+        nameNorm.replace(/\s+/g, ''),
+        Math.max(2, queryTokens.length * 2),
+      );
+      if (wholeDist <= queryTokens.length * 2) {
+        score += Math.max(0, 30 - wholeDist * 6);
+      }
+    }
+
+    // Require strong confidence so random partial hits don't waste requests
+    if (score >= queryTokens.length * 7) {
+      scored.push({ item, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((x) => x.item);
 }

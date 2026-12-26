@@ -11,13 +11,13 @@ export function buildAlphaTabHtml(
   options: { headless?: boolean } = {},
 ): string {
   const headless = Boolean(options.headless);
-  const bg = isDarkMode ? '#0B0E14' : '#FFFFFF';
-  const fg = isDarkMode ? '#F1F5F9' : '#0F172A';
-  const muted = isDarkMode ? '#94A3B8' : '#475569';
-  const mainGlyph = isDarkMode ? '#E2E8F0' : '#0F172A';
-  const staffLine = isDarkMode ? '#475569' : '#64748B';
-  const barSep = isDarkMode ? '#64748B' : '#334155';
-  const accent = isDarkMode ? '#38BDF8' : '#0284C7';
+  const bg = isDarkMode ? '#120F0C' : '#FBF6EC';
+  const fg = isDarkMode ? '#FEF3C7' : '#22180F';
+  const muted = isDarkMode ? '#A8947A' : '#7C6850';
+  const mainGlyph = isDarkMode ? '#FDE68A' : '#22180F';
+  const staffLine = isDarkMode ? '#574534' : '#9A8468';
+  const barSep = isDarkMode ? '#7C634A' : '#574534';
+  const accent = isDarkMode ? '#F59E0B' : '#D97706';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -96,16 +96,16 @@ export function buildAlphaTabHtml(
       }
 
       function applyTheme(dark) {
-        document.body.style.background = dark ? '#0B0E14' : '#FFFFFF';
-        document.body.style.color = dark ? '#F1F5F9' : '#0F172A';
+        document.body.style.background = dark ? '#120F0C' : '#FBF6EC';
+        document.body.style.color = dark ? '#FEF3C7' : '#22180F';
         if (!api || ${headless ? 'true' : 'false'}) return;
         var res = api.settings.display.resources;
-        res.mainGlyphColor = alphaTab.model.Color.fromJson(dark ? '#E2E8F0' : '#0F172A');
-        res.secondaryGlyphColor = alphaTab.model.Color.fromJson(dark ? '#94A3B8' : '#475569');
-        res.staffLineColor = alphaTab.model.Color.fromJson(dark ? '#475569' : '#64748B');
-        res.barSeparatorColor = alphaTab.model.Color.fromJson(dark ? '#64748B' : '#334155');
-        res.scoreInfoColor = alphaTab.model.Color.fromJson(dark ? '#F1F5F9' : '#0F172A');
-        res.barNumberColor = alphaTab.model.Color.fromJson(dark ? '#38BDF8' : '#0284C7');
+        res.mainGlyphColor = alphaTab.model.Color.fromJson(dark ? '#FDE68A' : '#22180F');
+        res.secondaryGlyphColor = alphaTab.model.Color.fromJson(dark ? '#A8947A' : '#7C6850');
+        res.staffLineColor = alphaTab.model.Color.fromJson(dark ? '#574534' : '#9A8468');
+        res.barSeparatorColor = alphaTab.model.Color.fromJson(dark ? '#7C634A' : '#574534');
+        res.scoreInfoColor = alphaTab.model.Color.fromJson(dark ? '#FEF3C7' : '#22180F');
+        res.barNumberColor = alphaTab.model.Color.fromJson(dark ? '#F59E0B' : '#D97706');
         api.updateSettings();
         api.render();
       }
