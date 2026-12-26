@@ -25,6 +25,8 @@
     },
     "plugins": [
       "expo-router",
+      "expo-font",
+      "./plugins/withFoldableConfigChanges",
       [
         "expo-build-properties",
         {
@@ -32,8 +34,7 @@
             "usesCleartextTraffic": true
           }
         }
-      ],
-      "expo-font"
+      ]
     ],
     "experiments": {
       "typedRoutes": false
