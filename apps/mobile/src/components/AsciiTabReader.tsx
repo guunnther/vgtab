@@ -304,8 +304,18 @@ export function AsciiTabReader({
             Reflow: {maxCharsPerLine} cols/line • {fontSize}px
           </Text>
           {hasAudio ? (
-            <Text style={[styles.tabMetaText, { color: palette.accentAlt }]}>
-              {playerReady ? `Audio: ${compiled.totalBars} bars` : 'Loading audio…'}
+            <Text
+              style={[
+                styles.tabMetaText,
+                { color: audioError ? palette.warning : palette.accentAlt },
+              ]}
+              numberOfLines={1}
+            >
+              {audioError
+                ? `Audio error: ${audioError}`
+                : playerReady
+                  ? `Audio: ${compiled.totalBars} bars`
+                  : 'Loading audio…'}
             </Text>
           ) : null}
         </View>

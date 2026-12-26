@@ -1,8 +1,10 @@
 /**
  * Inline self-contained HTML page for alphaTab inside react-native-webview.
- * Loads local bundled assets from `file:///android_asset/alphatab/` (copied by
- * `plugins/withAlphaTabAssets.js`) so score rendering AND audio synthesis work
- * 100% offline on Android with zero CDN dependency.
+ *
+ * Uses **zero-worker main-thread `alphaTab.synth.AlphaSynth`** +
+ * `AlphaSynthScriptProcessorOutput` + `MidiFileGenerator` so audio synthesis
+ * works 100% offline inside Android `file://` WebViews where `blob:` Web Workers
+ * and `AudioWorklet` are blocked by Chromium security policy.
  */
 export function buildAlphaTabHtml(
   isDarkMode: boolean,
@@ -46,17 +48,6 @@ export function buildAlphaTabHtml(
       padding: ${headless ? '0' : '8px 4px 28px'};
       ${headless ? 'height: 1px; overflow: hidden; opacity: 0;' : ''}
     }
-    .at-cursor-bar {
-      background: rgba(56, 189, 248, 0.14);
-    }
-    .at-cursor-beat {
-      background: ${accent};
-      width: 2px;
-    }
-    .at-highlight * {
-      fill: ${accent};
-      stroke: ${accent};
-    }
   </style>
   <script src="file:///android_asset/alphatab/alphaTab.min.js"></script>
 </head>
@@ -68,13 +59,36 @@ export function buildAlphaTabHtml(
       var statusEl = document.getElementById('status');
       var container = document.getElementById('alphaTab');
       var api = null;
+      var output = null;
+      var synth = null;
+      var barStarts = [];
       var lastBarIndex = -1;
       var lastPosEmit = 0;
+      var playerReadySent = false;
+      var soundFontLoaded = false;
+      var midiLoaded = false;
 
       function post(payload) {
         if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
           window.ReactNativeWebView.postMessage(JSON.stringify(payload));
         }
+      }
+
+      function checkReady() {
+        if (soundFontLoaded && midiLoaded && !playerReadySent) {
+          playerReadySent = true;
+          post({ type: 'playerReady' });
+        }
+      }
+
+      function findBarIndex(tick) {
+        if (!barStarts.length) return -1;
+        var idx = 0;
+        for (var i = 0; i < barStarts.length; i++) {
+          if (barStarts[i] <= tick) idx = i;
+          else break;
+        }
+        return idx;
       }
 
       function applyTheme(dark) {
@@ -92,13 +106,51 @@ export function buildAlphaTabHtml(
         api.render();
       }
 
-      function resumeAudio() {
-        try {
-          var ctx = api && api.player && api.player.output && api.player.output.context;
-          if (ctx && ctx.state === 'suspended' && ctx.resume) {
-            ctx.resume();
+      function loadSoundFontLocal() {
+        var url = 'file:///android_asset/alphatab/soundfont/sonivox.sf3';
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.responseType = 'arraybuffer';
+        xhr.onload = function () {
+          try {
+            if ((xhr.status === 200 || xhr.status === 0) && xhr.response && xhr.response.byteLength > 0) {
+              synth.loadSoundFont(new Uint8Array(xhr.response), false);
+            } else {
+              post({ type: 'error', message: 'SoundFont load empty (status ' + xhr.status + ')' });
+            }
+          } catch (e) {
+            post({ type: 'error', message: 'SoundFont parse error: ' + (e.message || e) });
           }
-        } catch (e) {}
+        };
+        xhr.onerror = function () {
+          post({ type: 'error', message: 'Failed to read bundled sonivox.sf3' });
+        };
+        xhr.send();
+      }
+
+      function loadScoreIntoSynth(score) {
+        try {
+          midiLoaded = false;
+          playerReadySent = false;
+          lastBarIndex = -1;
+          barStarts = (score.masterBars || []).map(function (mb) { return mb.start || 0; });
+
+          var midiFile = new alphaTab.midi.MidiFile();
+          var handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile);
+          var gen = new alphaTab.midi.MidiFileGenerator(score, api.settings, handler);
+          gen.generate();
+          synth.loadMidiFile(midiFile);
+
+          post({
+            type: 'loaded',
+            title: score.title || '',
+            tempo: score.tempo || 120,
+            bars: barStarts.length,
+            tracks: (score.tracks || []).map(function (t) { return t.name; }),
+          });
+        } catch (e) {
+          post({ type: 'error', message: 'MIDI build error: ' + (e.message || e) });
+        }
       }
 
       function init() {
@@ -111,6 +163,7 @@ export function buildAlphaTabHtml(
           var viewportW = window.innerWidth || 360;
           var responsiveScale = viewportW < 500 ? 0.68 : 0.9;
 
+          // Keep enablePlayer: false on AlphaTabApi so it NEVER tries to spawn blob: Web Workers!
           api = new alphaTab.AlphaTabApi(container, {
             core: {
               engine: 'svg',
@@ -132,12 +185,45 @@ export function buildAlphaTabHtml(
               }
             },
             player: {
-              enablePlayer: true,
-              enableCursor: ${headless ? 'false' : 'true'},
-              enableUserInteraction: ${headless ? 'false' : 'true'},
-              outputMode: alphaTab.synth.PlayerOutputMode.WebAudioScriptProcessor,
-              soundFont: 'file:///android_asset/alphatab/soundfont/sonivox.sf3',
-              scrollMode: alphaTab.ScrollMode.Off,
+              enablePlayer: false,
+            }
+          });
+
+          // Main-thread zero-worker AlphaSynth engine (instant offline playback on Android!)
+          output = new alphaTab.synth.AlphaSynthScriptProcessorOutput();
+          synth = new alphaTab.synth.AlphaSynth(output, 500);
+
+          synth.soundFontLoaded.on(function () {
+            soundFontLoaded = true;
+            checkReady();
+          });
+          synth.soundFontLoadFailed.on(function (err) {
+            post({ type: 'error', message: 'SoundFont failed: ' + (err && err.message ? err.message : err) });
+          });
+          synth.midiLoaded.on(function () {
+            midiLoaded = true;
+            checkReady();
+          });
+          synth.midiLoadFailed.on(function (err) {
+            post({ type: 'error', message: 'MIDI load failed: ' + (err && err.message ? err.message : err) });
+          });
+          synth.stateChanged.on(function (e) {
+            post({ type: 'playerState', playing: e.state === 1 });
+          });
+          synth.positionChanged.on(function (e) {
+            var now = Date.now();
+            if (now - lastPosEmit > 160) {
+              lastPosEmit = now;
+              post({
+                type: 'position',
+                currentTime: e.currentTime || 0,
+                endTime: e.endTime || 0,
+              });
+            }
+            var barIdx = findBarIndex(e.currentTick || 0);
+            if (barIdx >= 0 && barIdx !== lastBarIndex) {
+              lastBarIndex = barIdx;
+              post({ type: 'barChanged', barIndex: barIdx });
             }
           });
 
@@ -152,52 +238,28 @@ export function buildAlphaTabHtml(
             post({ type: 'rendered' });
           });
           api.scoreLoaded.on(function (score) {
-            lastBarIndex = -1;
-            post({
-              type: 'loaded',
-              title: score.title || '',
-              tempo: score.tempo || 120,
-              bars: (score.masterBars && score.masterBars.length) || 0,
-              tracks: (score.tracks || []).map(function (t) { return t.name; }),
-            });
-          });
-          api.playerReady.on(function () {
-            post({ type: 'playerReady' });
-          });
-          api.playerStateChanged.on(function (e) {
-            post({ type: 'playerState', playing: e.state === 1 });
-          });
-          api.playerPositionChanged.on(function (e) {
-            var now = Date.now();
-            if (now - lastPosEmit > 180) {
-              lastPosEmit = now;
-              post({
-                type: 'position',
-                currentTime: e.currentTime || 0,
-                endTime: e.endTime || 0,
-              });
-            }
-          });
-          api.playedBeatChanged.on(function (beat) {
-            try {
-              var barIdx = beat && beat.voice && beat.voice.bar ? beat.voice.bar.index : -1;
-              if (barIdx >= 0 && barIdx !== lastBarIndex) {
-                lastBarIndex = barIdx;
-                post({ type: 'barChanged', barIndex: barIdx });
-              }
-            } catch (e) {}
+            loadScoreIntoSynth(score);
           });
           api.error.on(function (err) {
             statusEl.textContent = 'Unable to load audio/tablature.';
             post({ type: 'error', message: String(err && err.message ? err.message : err) });
           });
 
+          loadSoundFontLocal();
           statusEl.textContent = 'Ready';
           post({ type: 'ready' });
         } catch (err) {
           statusEl.textContent = 'Renderer initialization failed.';
           post({ type: 'error', message: String(err && err.message ? err.message : err) });
         }
+      }
+
+      function resumeAudio() {
+        try {
+          if (output && output.activate) output.activate();
+          var ctx = output && output.context;
+          if (ctx && ctx.state === 'suspended' && ctx.resume) ctx.resume();
+        } catch (e) {}
       }
 
       function handleMessage(raw) {
@@ -207,32 +269,27 @@ export function buildAlphaTabHtml(
           if (msg.type === 'loadBase64') {
             var binary = atob(msg.payload);
             var bytes = new Uint8Array(binary.length);
-            for (var i = 0; i < binary.length; i++) {
-              bytes[i] = binary.charCodeAt(i);
-            }
-            lastBarIndex = -1;
+            for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
             api.load(bytes);
           } else if (msg.type === 'loadUrl') {
-            lastBarIndex = -1;
             api.load(msg.payload);
           } else if (msg.type === 'loadAlphaTex') {
-            lastBarIndex = -1;
             api.tex(msg.payload);
           } else if (msg.type === 'playPause') {
             resumeAudio();
-            api.playPause();
+            if (synth) synth.playPause();
           } else if (msg.type === 'stop') {
-            api.stop();
+            if (synth) synth.stop();
             lastBarIndex = -1;
             post({ type: 'barChanged', barIndex: -1 });
           } else if (msg.type === 'setSpeed') {
-            api.playbackSpeed = Number(msg.payload) || 1;
+            if (synth) synth.playbackSpeed = Number(msg.payload) || 1;
           } else if (msg.type === 'setLoop') {
-            api.isLooping = Boolean(msg.payload);
+            if (synth) synth.isLooping = Boolean(msg.payload);
           } else if (msg.type === 'setMetronome') {
-            api.metronomeVolume = msg.payload ? 1 : 0;
+            if (synth) synth.metronomeVolume = msg.payload ? 1 : 0;
           } else if (msg.type === 'setCountIn') {
-            api.countInVolume = msg.payload ? 1 : 0;
+            if (synth) synth.countInVolume = msg.payload ? 1 : 0;
           } else if (msg.type === 'setTheme') {
             applyTheme(Boolean(msg.dark));
           }
