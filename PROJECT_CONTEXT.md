@@ -184,7 +184,9 @@ Gamer Tabs/
 - **Typecheck:** `npm run typecheck` — **0 errors** (`@vgtab/shared`, `@vgtab/api`, `@vgtab/mobile`)
 - **Unit Tests:** `npm test` — **8 test files, 32/32 passing**
   - `asciiParser.test.ts` (7), `difficultyEstimator.test.ts` (3), `ratings.test.ts` (4), `search.test.ts` (5), `gametabs.test.ts` (5), `nesgametabs.test.ts` (4), `indexer.test.ts` (3), `sample-gp5.test.ts` (1)
-- **Android Debug Build:** `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`, 130 MB, API 36 / NDK 27.1 / New Architecture)
+- **Android Builds:**
+  - Debug APK: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`, 130 MB, API 36 / NDK 27.1 / New Architecture)
+  - Standalone Release APK (`arm64-v8a`): `./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/release/app-release.apk`, **27 MB**, JS bundle baked in, debug-signed, no Metro required)
 - **Live Browser Verification (`/browser`):** Verified at `390×844` mobile & `1280×800` desktop (Browse, Search, Filter/Sort chips, ASCII dynamic reflow `41→36 cols`, Auto-Scroll, Favorites reload persistence, `alphaTab` GP5 SVG render, live ratings) with **0 console errors**, **0 failed requests**, and **0 horizontal overflow**.
 
 ---
@@ -199,3 +201,4 @@ Gamer Tabs/
 - **2026-12-25 (Estimated Difficulty):** Added `difficultyEstimator.ts` (dual fingerstyle/lead heuristic scoring `1.0–5.0`), `difficultyEstimated` flag & SQLite `difficulty_estimated` column, startup backfill for cached tabs, automatic estimation on lazy `fetchTab()` and `.txt` imports, and dashed `~X.X (Est.)` badges in the UI.
 - **2026-12-25 (Docs):** Created `PROJECT_CONTEXT.md` and `AGENTS.md` for persistent multi-AI context tracking.
 - **2026-12-25 (Android Branch & Debug APK):** Initialized git (`main`), created `android` branch, bound API server to `0.0.0.0:8787`, added `expo-build-properties` (`usesCleartextTraffic: true`), pinned `expo-font@~14.0.12` (fixed autolinking `Publication.version` error), added in-app configurable LAN API Server URL modal (`AsyncStorage`), generated native Android project via `expo prebuild --platform android`, and built `app-debug.apk` (130 MB, SDK 36 / NDK 27.1).
+- **2026-12-25 (Standalone Android Release APK):** Built slim standalone `arm64-v8a` release APK (`app-release.apk`, 27 MB, JS bundle embedded, no Metro required) and delivered wirelessly to Galaxy Z Fold8 via KDE Connect.
