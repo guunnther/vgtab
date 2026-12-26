@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
   ConsoleSummary,
   DifficultyTier,
@@ -9,24 +10,58 @@ import type {
 } from '@vgtab/shared';
 import { Platform } from 'react-native';
 
+const API_URL_STORAGE_KEY = 'vgtab:api-base-url:v1';
+
 function resolveDefaultBaseUrl(): string {
   if (process.env.EXPO_PUBLIC_API_URL) {
     return process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
   }
   if (Platform.OS === 'android') {
-    // Android emulator alias for host localhost
+    // Default for Android emulator; physical phones can override via EXPO_PUBLIC_API_URL
+    // or the in-app Server URL setting saved in AsyncStorage.
     return 'http://10.0.2.2:8787';
   }
   return 'http://localhost:8787';
 }
 
-export const API_BASE_URL = resolveDefaultBaseUrl();
+let currentBaseUrl = resolveDefaultBaseUrl();
+
+export function getApiBaseUrl(): string {
+  return currentBaseUrl;
+}
+
+export async function loadSavedApiBaseUrl(): Promise<string> {
+  try {
+    const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
+    if (saved && /^https?:\/\/.+/i.test(saved.trim())) {
+      currentBaseUrl = saved.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Keep default URL
+  }
+  return currentBaseUrl;
+}
+
+export async function setApiBaseUrl(url: string): Promise<string> {
+  const normalized = url.trim().replace(/\/+$/, '');
+  if (!normalized) {
+    currentBaseUrl = resolveDefaultBaseUrl();
+    await AsyncStorage.removeItem(API_URL_STORAGE_KEY).catch(() => undefined);
+    return currentBaseUrl;
+  }
+  const withScheme = /^https?:\/\//i.test(normalized)
+    ? normalized
+    : `http://${normalized}`;
+  currentBaseUrl = withScheme;
+  await AsyncStorage.setItem(API_URL_STORAGE_KEY, withScheme).catch(() => undefined);
+  return currentBaseUrl;
+}
 
 export function resolveApiAssetUrl(relativeOrAbsoluteUrl: string): string {
   if (/^https?:\/\//i.test(relativeOrAbsoluteUrl)) {
     return relativeOrAbsoluteUrl;
   }
-  return `${API_BASE_URL}${relativeOrAbsoluteUrl.startsWith('/') ? '' : '/'}${relativeOrAbsoluteUrl}`;
+  return `${currentBaseUrl}${relativeOrAbsoluteUrl.startsWith('/') ? '' : '/'}${relativeOrAbsoluteUrl}`;
 }
 
 export interface SearchTabsParams {
@@ -53,7 +88,7 @@ export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSear
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.offset) qs.set('offset', String(params.offset));
 
-  const res = await fetch(`${API_BASE_URL}/api/tabs?${qs.toString()}`);
+  const res = await fetch(`${currentBaseUrl}/api/tabs?${qs.toString()}`);
   if (!res.ok) {
     throw new Error(`API error (${res.status}) while loading tabs`);
   }
@@ -61,7 +96,7 @@ export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSear
 }
 
 export async function fetchSyncStatus(): Promise<SyncStatusResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/sync/status`);
+  const res = await fetch(`${currentBaseUrl}/api/sync/status`);
   if (!res.ok) {
     throw new Error(`API error (${res.status}) while checking sync status`);
   }
@@ -69,7 +104,7 @@ export async function fetchSyncStatus(): Promise<SyncStatusResponse> {
 }
 
 export async function triggerSync(expandPages = 0): Promise<SyncStatusResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/sync`, {
+  const res = await fetch(`${currentBaseUrl}/api/sync`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(expandPages > 0 ? { expandPages } : {}),
@@ -81,7 +116,7 @@ export async function triggerSync(expandPages = 0): Promise<SyncStatusResponse> 
 }
 
 export async function fetchTabDetail(id: string): Promise<{ tab: UnifiedTab; warning?: string | null }> {
-  const res = await fetch(`${API_BASE_URL}/api/tabs/${encodeURIComponent(id)}`);
+  const res = await fetch(`${currentBaseUrl}/api/tabs/${encodeURIComponent(id)}`);
   if (!res.ok) {
     throw new Error(`Tab not found (${res.status})`);
   }
@@ -91,7 +126,7 @@ export async function fetchTabDetail(id: string): Promise<{ tab: UnifiedTab; war
 export async function fetchGames(consoleFilter?: string): Promise<GamesListResponse> {
   const qs = new URLSearchParams();
   if (consoleFilter && consoleFilter !== 'All') qs.set('console', consoleFilter);
-  const res = await fetch(`${API_BASE_URL}/api/games?${qs.toString()}`);
+  const res = await fetch(`${currentBaseUrl}/api/games?${qs.toString()}`);
   if (!res.ok) {
     throw new Error(`API error (${res.status}) while loading games`);
   }
@@ -99,7 +134,7 @@ export async function fetchGames(consoleFilter?: string): Promise<GamesListRespo
 }
 
 export async function fetchConsoles(): Promise<ConsoleSummary[]> {
-  const res = await fetch(`${API_BASE_URL}/api/consoles`);
+  const res = await fetch(`${currentBaseUrl}/api/consoles`);
   if (!res.ok) return [];
   const data = (await res.json()) as { consoles: ConsoleSummary[] };
   return data.consoles;

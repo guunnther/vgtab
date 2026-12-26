@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Modal,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -17,7 +18,14 @@ import type { DifficultyTier, TabSortOption } from '@vgtab/shared';
 import { FilterChips } from '@/components/FilterChips';
 import { TabCard } from '@/components/TabCard';
 import { useLibrary } from '@/context/LibraryContext';
-import { fetchSyncStatus, fetchTabs, triggerSync } from '@/lib/api';
+import {
+  fetchSyncStatus,
+  fetchTabs,
+  getApiBaseUrl,
+  loadSavedApiBaseUrl,
+  setApiBaseUrl,
+  triggerSync,
+} from '@/lib/api';
 import { darkPalette } from '@/theme/tokens';
 
 const CONSOLE_FILTERS = ['All', 'N64', 'SNES', 'NES', 'Genesis', 'GBA', 'PS1', 'PC'];
@@ -44,6 +52,15 @@ export default function BrowseScreen() {
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyTier>('All');
   const [selectedSortLabel, setSelectedSortLabel] = useState<string>('Default');
   const [visibleLimit, setVisibleLimit] = useState(60);
+  const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [serverUrlDraft, setServerUrlDraft] = useState(getApiBaseUrl());
+  const [apiReady, setApiReady] = useState(false);
+
+  useEffect(() => {
+    loadSavedApiBaseUrl()
+      .then((url) => setServerUrlDraft(url))
+      .finally(() => setApiReady(true));
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(queryInput), 280);
@@ -60,6 +77,7 @@ export default function BrowseScreen() {
   const { data: syncStatus, refetch: refetchSync } = useQuery({
     queryKey: ['sync-status'],
     queryFn: fetchSyncStatus,
+    enabled: apiReady,
     refetchInterval: (query) =>
       query.state.data?.state === 'syncing' ? 2000 : false,
   });
@@ -83,6 +101,7 @@ export default function BrowseScreen() {
       selectedSort,
       visibleLimit,
     ],
+    enabled: apiReady,
     queryFn: () =>
       fetchTabs({
         q: debouncedQuery,
@@ -93,6 +112,14 @@ export default function BrowseScreen() {
         limit: visibleLimit,
       }),
   });
+
+  const handleSaveServerUrl = async () => {
+    const saved = await setApiBaseUrl(serverUrlDraft);
+    setServerUrlDraft(saved);
+    setServerModalOpen(false);
+    await queryClient.invalidateQueries({ queryKey: ['tabs'] });
+    await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
+  };
 
   const handleManualSync = async () => {
     try {
@@ -143,26 +170,40 @@ export default function BrowseScreen() {
             </View>
           </View>
 
-          <Pressable
-            onPress={handleManualSync}
-            style={styles.statusPill}
-            accessibilityRole="button"
-            accessibilityLabel="Check for new tabs"
-          >
-            <View
-              style={[
-                styles.statusDot,
-                {
-                  backgroundColor: error
-                    ? darkPalette.warning
-                    : syncStatus?.state === 'syncing'
-                      ? darkPalette.accent
-                      : darkPalette.accentAlt,
-                },
-              ]}
-            />
-            <Text style={styles.statusText}>{statusLabel}</Text>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={handleManualSync}
+              style={styles.statusPill}
+              accessibilityRole="button"
+              accessibilityLabel="Check for new tabs"
+            >
+              <View
+                style={[
+                  styles.statusDot,
+                  {
+                    backgroundColor: error
+                      ? darkPalette.warning
+                      : syncStatus?.state === 'syncing'
+                        ? darkPalette.accent
+                        : darkPalette.accentAlt,
+                  },
+                ]}
+              />
+              <Text style={styles.statusText}>{statusLabel}</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                setServerUrlDraft(getApiBaseUrl());
+                setServerModalOpen(true);
+              }}
+              style={styles.serverBtn}
+              accessibilityRole="button"
+              accessibilityLabel="API server settings"
+            >
+              <Ionicons name="settings-outline" size={16} color={darkPalette.textSecondary} />
+            </Pressable>
+          </View>
         </View>
 
         {/* Search Input */}
@@ -240,11 +281,22 @@ export default function BrowseScreen() {
             <Ionicons name="cloud-offline-outline" size={30} color={darkPalette.warning} />
             <Text style={styles.emptyTitle}>Cannot reach VGTab API</Text>
             <Text style={styles.centerText}>
-              Start `apps/api` or check your saved Favorites for offline reading.
+              Target: {getApiBaseUrl()}{'\n'}Set your PC LAN IP (e.g. http://192.168.1.219:8787) or use Favorites offline.
             </Text>
-            <Pressable onPress={() => refetch()} style={styles.retryBtn}>
-              <Text style={styles.retryText}>Retry</Text>
-            </Pressable>
+            <View style={styles.offlineActions}>
+              <Pressable onPress={() => refetch()} style={styles.retryBtn}>
+                <Text style={styles.retryText}>Retry</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setServerUrlDraft(getApiBaseUrl());
+                  setServerModalOpen(true);
+                }}
+                style={styles.retryBtn}
+              >
+                <Text style={styles.retryText}>Server URL</Text>
+              </Pressable>
+            </View>
           </View>
         ) : (
           <FlatList
@@ -301,6 +353,47 @@ export default function BrowseScreen() {
           />
         )}
       </View>
+
+      {/* Server URL Settings Modal for physical Android phones over LAN/Wi-Fi */}
+      <Modal
+        visible={serverModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setServerModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>VGTab API Server URL</Text>
+            <Text style={styles.modalHint}>
+              On a phone over Wi-Fi, enter your PC&apos;s LAN IP and port 8787 (e.g. http://192.168.1.219:8787). Leave blank to reset to default.
+            </Text>
+            <TextInput
+              value={serverUrlDraft}
+              onChangeText={setServerUrlDraft}
+              placeholder="http://192.168.1.219:8787"
+              placeholderTextColor={darkPalette.textMuted}
+              style={styles.modalInput}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+            <View style={styles.modalButtons}>
+              <Pressable
+                onPress={() => setServerModalOpen(false)}
+                style={styles.modalBtnSecondary}
+              >
+                <Text style={styles.modalBtnSecondaryText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleSaveServerUrl}
+                style={styles.modalBtnPrimary}
+              >
+                <Text style={styles.modalBtnPrimaryText}>Save &amp; Retry</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -465,6 +558,91 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: darkPalette.accent,
     backgroundColor: darkPalette.accentSoft,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  serverBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+    backgroundColor: darkPalette.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offlineActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: darkPalette.surface,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+    borderRadius: 16,
+    padding: 18,
+    gap: 12,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: darkPalette.text,
+  },
+  modalHint: {
+    fontSize: 12,
+    color: darkPalette.textMuted,
+    lineHeight: 18,
+  },
+  modalInput: {
+    backgroundColor: darkPalette.bg,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: darkPalette.text,
+    fontSize: 14,
+  },
+  modalButtons: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 4,
+  },
+  modalBtnSecondary: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+  },
+  modalBtnSecondaryText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: darkPalette.textSecondary,
+  },
+  modalBtnPrimary: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: darkPalette.accent,
+  },
+  modalBtnPrimaryText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0B0E14',
   },
   loadMoreText: {
     fontSize: 13,

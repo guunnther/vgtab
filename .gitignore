@@ -3,6 +3,10 @@ dist/
 .expo/
 .expo-shared/
 web-build/
+apps/mobile/android/
+apps/mobile/ios/
+*.apk
+*.aab
 *.log
 apps/api/data/
 *.sqlite
