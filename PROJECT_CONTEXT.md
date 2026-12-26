@@ -1,0 +1,196 @@
+# VGTab — Project Context & Code Map
+
+> **Living document for developers and AI assistants.**
+> Read this file before modifying code, and **update the Feature Map, Gotchas, Verification Status, and Changelog after every change or new feature.**
+
+---
+
+## 1. Overview
+
+**VGTab** is a cross-platform smartphone app (iOS, Android, and Expo Web preview) that aggregates video game guitar tabs from public VGM tab websites into a single mobile-readable, offline-capable library.
+
+- **Monorepo:** `npm` workspaces (`packages/*`, `apps/*`)
+- **Backend (`apps/api`):** Hono + plain `better-sqlite3` + Cheerio, running on `http://localhost:8787`
+- **Mobile/Web (`apps/mobile`):** Expo SDK 54 + TypeScript + Expo Router + TanStack Query + React Context, running on `http://localhost:8081`
+- **Shared (`packages/shared`):** Zero-dependency pure TypeScript library shared identically by backend and mobile
+
+---
+
+## 2. Environment & Key Commands
+
+- **Node.js:** Installed via `nvm` (`v22.24.0`, npm `10.9.9`). In fresh shells:
+  ```bash
+  export NVM_DIR="$HOME/.nvm" && . "$NVM_DIR/nvm.sh"
+  ```
+- **Run everything:**
+  - `npm run dev:api` — Start Hono API (`tsx watch src/index.ts`, port `8787`)
+  - `npm run dev:web` — Start Expo Web preview (`expo start --web --port 8081`)
+  - `npm run dev:mobile` — Start Expo dev server (iOS / Android)
+  - `npm test` — Run all Vitest suites across `packages/shared` and `apps/api`
+  - `npm run typecheck` — Run `tsc --noEmit` across `@vgtab/shared`, `@vgtab/api`, and `@vgtab/mobile`
+  - `node apps/api/scripts/generate-gp5.mjs` — Regenerate and alphaTab-verify `apps/api/fixtures/sample-vgm.gp5`
+
+---
+
+## 3. Repository Structure
+
+```text
+Gamer Tabs/
+├── AGENTS.md                        # Cross-AI rule: read & update PROJECT_CONTEXT.md
+├── PROJECT_CONTEXT.md               # This living document
+├── package.json                     # npm workspaces root + scripts
+├── tsconfig.base.json               # Shared strict TS config
+├── vitest.config.ts                 # Shared Vitest config (@vgtab/shared alias)
+├── packages/
+│   └── shared/src/
+│       ├── index.ts                 # Barrel exports
+│       ├── types.ts                 # UnifiedTab, TabSummary, TabFormat, SyncStatusResponse, etc.
+│       ├── asciiParser.ts           # Pure-TS ASCII parser + barline/barless reflow engine
+│       ├── ratings.ts               # Difficulty & quality normalization, tiers, labels, sorting
+│       ├── search.ts                # Lenient & fuzzy Damerau-Levenshtein search matcher
+│       ├── difficultyEstimator.ts   # Pure-TS heuristic difficulty estimator (1.0–5.0)
+│       └── __tests__/
+│           ├── asciiParser.test.ts
+│           ├── difficultyEstimator.test.ts
+│           ├── ratings.test.ts
+│           └── search.test.ts
+├── apps/
+│   ├── api/
+│   │   ├── data/vgtab.sqlite        # Gitignored SQLite cache (auto-created + migrated)
+│   │   ├── fixtures/sample-vgm.gp5  # Synthetic 4-bar GP5.10 fixture (verified with alphaTab)
+│   │   ├── scripts/generate-gp5.mjs # Reproducible GP5.10 binary generator + verifier
+│   │   ├── src/
+│   │   │   ├── index.ts             # @hono/node-server entry (port 8787)
+│   │   │   ├── app.ts               # Hono app factory, routes, CORS, startup sync + backfill
+│   │   │   ├── db.ts                # TabCacheDB (SQLite schema, migrations, queries, sync_state)
+│   │   │   ├── rateLimiter.ts       # Per-host max 1 req/sec queue + timeout fetch helper
+│   │   │   ├── indexer.ts           # CatalogIndexer (initial full metadata + incremental sync)
+│   │   │   ├── aggregator.ts        # TabAggregator (SQLite browse, live search augment, lazy fetchTab)
+│   │   │   └── adapters/
+│   │   │       ├── types.ts         # TabSourceAdapter interface
+│   │   │       ├── gametabs.ts      # gametabs.net HTML parsers + paginated adapter
+│   │   │       ├── nesgametabs.ts   # nesgametabs.com WP REST + OLGA <pre>/HTML parsers
+│   │   │       └── localFixtures.ts # 5 offline demo VGM tabs (4 ASCII + 1 .gp5)
+│   │   └── test/
+│   │       ├── fixtures/            # Saved HTML snapshots (gametabs & nesgametabs)
+│   │       ├── gametabs.test.ts
+│   │       ├── indexer.test.ts
+│   │       ├── nesgametabs.test.ts
+│   │       └── sample-gp5.test.ts
+│   └── mobile/
+│       ├── app.json                 # Expo SDK 54 config (dark theme, Expo Router)
+│       ├── metro.config.js          # Monorepo watchFolders + nodeModulesPaths
+│       ├── babel.config.js
+│       ├── public/alphatab/         # Local UMD alphaTab.min.js + Bravura fonts (offline web)
+│       └── src/
+│           ├── app/
+│           │   ├── _layout.tsx      # QueryClient, ReaderPrefsProvider, LibraryProvider, Stack
+│           │   ├── (tabs)/
+│           │   │   ├── _layout.tsx  # Bottom tab bar (Browse, Favorites, Import)
+│           │   │   ├── index.tsx    # Browse, Search, Filters, Sort, Sync pill, Load More
+│           │   │   ├── favorites.tsx# Offline Favorites & Imported tabs
+│           │   │   └── import.tsx   # Local file import (.txt/.tab/.gp3/.gp4/.gp5/.gpx/.gp)
+│           │   └── tab/[id].tsx     # Unified Reader route (ASCII or Guitar Pro)
+│           ├── components/
+│           │   ├── TabCard.tsx      # Card UI (console/format/offline/difficulty/quality badges)
+│           │   ├── FilterChips.tsx  # Horizontal chip strip
+│           │   ├── AsciiTabReader.tsx      # Reflow reader, A-/A+, Auto-Scroll, Awake, Theme
+│           │   ├── GuitarProViewer.tsx     # Type surface / fallback re-export
+│           │   ├── GuitarProViewer.native.tsx # Inline HTML WebView alphaTab (Android-safe)
+│           │   └── GuitarProViewer.web.tsx    # Local UMD alphaTab SVG viewer (zero import.meta)
+│           ├── context/
+│           │   ├── LibraryContext.tsx      # Persistent favorites + imported tabs
+│           │   └── ReaderPrefsContext.tsx  # Font size, dark/light, keepAwake, scroll speed
+│           ├── lib/
+│           │   ├── api.ts           # Typed API client (EXPO_PUBLIC_API_URL / localhost / 10.0.2.2)
+│           │   ├── storage.ts       # AsyncStorage + FileSystem/legacy (native) / IndexedDB (web)
+│           │   └── alphatabHtml.ts  # Self-contained inline HTML builder for native WebView
+│           └── theme/
+│               └── tokens.ts        # Dark/light palettes, monospace font stack, badge styles
+```
+
+---
+
+## 4. Implemented Features & Exact Code Locations
+
+| Feature | Key Symbols / Behavior | Locations |
+|---|---|---|
+| **Unified Tab Schema** | `UnifiedTab`, `TabSummary`, `TabFormat`, `GameSummary`, `ConsoleSummary`, `SyncStatusResponse`, `normalizeConsole()` | `packages/shared/src/types.ts` |
+| **ASCII Tab Parser & Mobile Reflow** | `parseAsciiTab()` (labeled 4–8 string + unlabeled 6-line staves, CRLF/tab norm, prose separation), `reflowStaff()` (splits at barlines or safe non-note boundaries preserving alignment), `formatStaffBlock()`, `calculateMaxCharsPerLine()` (0.62 ratio) | `packages/shared/src/asciiParser.ts` |
+| **Difficulty & Quality Normalization** | `normalizeDifficulty()` (`1–5` floats, `x/5`, `x/10`, words, stars), `normalizeQualityRating()`, `getDifficultyTier()` (`Beginner`/`Intermediate`/`Advanced`), `getDifficultyLabel()`, `getDifficultyRangeForTier()`, `sortTabs()` (nulls always last) | `packages/shared/src/ratings.ts` |
+| **Estimated Difficulty (Heuristic)** | `estimateAsciiDifficulty()` / `estimateAsciiDifficultyDetails()` — parses staves only; analyzes note density, char density, polyphony, chord stretch, position shifts, technique markers, and upper neck; uses dual `fingerstylePeak`/`leadPeak` scoring (`1.0–5.0`). Sets `difficultyEstimated: true`. Community ratings **always override** estimates. | `packages/shared/src/difficultyEstimator.ts`, `apps/api/src/db.ts` (`backfillEstimatedDifficulties`), `apps/api/src/aggregator.ts` (`attachEstimate`), `apps/mobile/src/app/(tabs)/import.tsx` |
+| **Lenient & Fuzzy Search** | `normalizeSearchText()` (strips apostrophes, smart quotes, accents, punctuation), `damerauLevenshtein()` (supports transpositions), `scoreSearchMatch()` (handles `"majoras mask"` → `"Majora's Mask"`, `"pokemon ruby"` → `"Pokémon Ruby"`, typos like `"majroas"`, reordered/merged words). Ranks by relevance when `sort === 'default'`. | `packages/shared/src/search.ts`, `apps/api/src/db.ts` (`queryCatalog`) |
+| **Pluggable Source Adapters & Rate Limiting** | `TabSourceAdapter` interface (`name`, `search`, `listGames`, `fetchTab`); `HostRateLimiter` / `politeFetch()` enforcing ≤ **1 req/sec per host** with 10s abort timeout and descriptive `User-Agent`. | `apps/api/src/adapters/types.ts`, `apps/api/src/rateLimiter.ts` |
+| **`gametabs.net` Adapter** | Parses `/tabs?search=` & `/recent-tabs?page=N` (parent `<a href="/tabs/...">` wrapper, `Tabber: @name`, italic console span, `.tab-rating-pips` difficulty & quality titles); fetches up to 2 search pages (60 hits). Detail parser strips `<span class="tab-print-break">`, handles downloadable GP files without `<pre>`, reads authoritative `"average_difficulty_rating"` / `"average_quality_rating"` JSON (treats JSON `null` as authoritative; ignores `.how-ratings-work-dialog-example`). | `apps/api/src/adapters/gametabs.ts` |
+| **`nesgametabs.com` Adapter** | Uses WP REST API (`wp-json/wp/v2/posts` & `/categories`, 95 tabs total). `fetchCatalog(afterIso?)` fetches all 95 in 1 call initially, or only newer posts incrementally. Parses `<pre>` OLGA headers (`Game:`, `Song:`, `Capo`, optional `Difficulty:`/`Quality:`), decodes HTML entities, includes archive HTML fallback. | `apps/api/src/adapters/nesgametabs.ts` |
+| **Local Offline Fixtures** | 5 seeded demo tabs: *Gerudo Valley* (N64, ASCII, 4.0/4.8), *Stickerbush Symphony* (SNES, ASCII, 2.5/4.6), *Bloody Tears* (NES, ASCII, 3.5/4.4), *Green Hill Zone* (Genesis, ASCII, 2.0/4.2), *Hyrule Overworld (GP5 Demo)* (SNES, `gp5`, 1.5/4.5 → `/api/fixtures/sample-vgm.gp5`). | `apps/api/src/adapters/localFixtures.ts`, `apps/api/fixtures/sample-vgm.gp5`, `apps/api/scripts/generate-gp5.mjs` |
+| **Metadata-First Incremental Indexer** | Non-blocking background sync on API startup. **Initial run:** all 95 `nesgametabs.com` tabs (1 call) + 20 pages of `gametabs.net` `/recent-tabs` (~380–600 tabs). **Subsequent runs:** `after=` check on `nesgametabs.com` + `/recent-tabs` early-stop on first page with 0 new IDs (usually 1 request). Never overwrites cached `raw_content`. Supports manual expand via `POST /api/sync { expandPages }`. | `apps/api/src/indexer.ts`, `apps/api/src/db.ts` (`sync_state`, `upsertCatalogMetadata`) |
+| **SQLite Cache & Query Engine** | Plain `better-sqlite3` (WAL mode) with safe `PRAGMA table_info` forward migrations. Tables: `tabs` (with `difficulty`, `difficulty_estimated`, `quality_rating`), `search_cache`, `games_cache`, `sync_state`. Instant filtering (console, format, game, source, difficulty tier/range), sorting (`difficulty_asc`, `difficulty_desc`, `quality_desc`, nulls last), and pagination (`limit`/`offset`/`hasMore`). | `apps/api/src/db.ts` |
+| **API Server & Routes** | Hono + CORS (`GET`, `POST`, `OPTIONS`): `/health`, `/api/tabs`, `/api/tabs/:id`, `/api/games`, `/api/consoles`, `/api/sync/status`, `/api/sync`, `/api/fixtures/:filename` (path-traversal guarded). | `apps/api/src/app.ts`, `apps/api/src/aggregator.ts`, `apps/api/src/index.ts` |
+| **Browse, Search, Filter & Sort UI** | Debounced search, Console / Format / Difficulty (`All`, `Beginner`, `Intermediate`, `Advanced`) / Sort (`Default`, `Easy → Hard`, `Hard → Easy`, `Top Rated`) filter chip strips, live sync status pill (`482 cached` / `Sync 12/20`, tap to sync), `Load More` pagination, responsive 1-col mobile / 2-col desktop (`>= 860px`). | `apps/mobile/src/app/(tabs)/index.tsx`, `apps/mobile/src/components/FilterChips.tsx`, `apps/mobile/src/components/TabCard.tsx` |
+| **Difficulty & Quality Badges** | Color-coded difficulty pills (`Beginner` green, `Intermediate` amber, `Advanced` red) + gold `★` quality pill. **Estimated difficulties** render with a **dashed border** and `~X.X ... (Est.)` label to clearly distinguish from community votes. | `apps/mobile/src/components/TabCard.tsx`, `apps/mobile/src/app/tab/[id].tsx`, `apps/mobile/src/theme/tokens.ts` |
+| **ASCII Tab Reader** | Dynamic `onLayout` reflow recalculating `maxCharsPerLine` on width/font changes, monospace rendering, `A−`/`A+` font size (`9–22px`), smooth `requestAnimationFrame` Auto-Scroll with Play/Pause + speed slider, `expo-keep-awake` toggle (guarded on web), dark/light toggle, author + tuning + clickable source link. | `apps/mobile/src/components/AsciiTabReader.tsx`, `apps/mobile/src/context/ReaderPrefsContext.tsx` |
+| **Guitar Pro Reader (`alphaTab`)** | Platform-split: **Native** uses `react-native-webview` with inline `source={{ html }}` (Android-safe, no local asset path breaks); **Web** dynamically loads local UMD `/alphatab/alphaTab.min.js` + Bravura fonts (zero Metro `import.meta` errors, works offline), responsive SVG scaling (`0.65` `< 500px`, `0.92` desktop), theme support, Play/Pause & Tempo slider UI. | `apps/mobile/src/components/GuitarProViewer.native.tsx`, `apps/mobile/src/components/GuitarProViewer.web.tsx`, `apps/mobile/src/lib/alphatabHtml.ts`, `apps/mobile/public/alphatab/` |
+| **Offline Favorites & Local File Import** | Favorites persist full `UnifiedTab` content locally; Imports accept `.txt`, `.tab`, `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp` with optional 1–5 difficulty selector (auto-estimates ASCII when left `None`). Binary files stored via `expo-file-system/legacy` (native) or IndexedDB (web). | `apps/mobile/src/app/(tabs)/favorites.tsx`, `apps/mobile/src/app/(tabs)/import.tsx`, `apps/mobile/src/context/LibraryContext.tsx`, `apps/mobile/src/lib/storage.ts` |
+
+---
+
+## 5. Key API Endpoints
+
+- `GET /health` — Server status, registered adapters, cached tab count
+- `GET /api/tabs?q=&console=&format=&game=&source=&difficulty=&minDifficulty=&maxDifficulty=&sort=&limit=&offset=&offline=`
+  - `difficulty`: `All | Beginner | Intermediate | Advanced`
+  - `sort`: `default | difficulty_asc | difficulty_desc | quality_desc`
+  - Returns `{ tabs, total, hasMore, warnings, sources }`
+- `GET /api/tabs/:id` — Lazy-fetches full tab if not yet cached, runs `estimateAsciiDifficulty()` when unrated, persists in SQLite
+- `GET /api/games?console=&q=` — Aggregated game index
+- `GET /api/consoles` — Distinct console counts from SQLite
+- `GET /api/sync/status` — `{ state, mode, totalIndexed, currentSource, message, sources[] }`
+- `POST /api/sync` — Triggers incremental sync (`{ expandPages?: number }` to index deeper `gametabs.net` pages)
+- `GET /api/fixtures/:filename` — Serves whitelisted files from `apps/api/fixtures/`
+
+---
+
+## 6. SQLite Schema (`apps/api/data/vgtab.sqlite`)
+
+- **`tabs`:** `id PK, source, source_url, game, console, song_title, author, tuning, format, difficulty REAL, difficulty_estimated INTEGER (0|1), quality_rating REAL, raw_content TEXT, file_url TEXT, fetched_at INTEGER, expires_at INTEGER`
+  - Indexes on `console`, `format`, `source`, `difficulty`, `quality_rating`
+- **`search_cache`:** `cache_key PK, results_json, fetched_at, expires_at` (currently using `search_v3:` key prefix)
+- **`games_cache`:** `source PK, games_json, fetched_at, expires_at`
+- **`sync_state`:** `source PK, initial_complete INTEGER, last_synced_at TEXT, pages_indexed INTEGER, updated_at INTEGER`
+
+---
+
+## 7. Known Quirks & Design Constraints
+
+- **Expo SDK 54 `expo-file-system`:** Classic API (`documentDirectory`, `EncodingType`, `readAsStringAsync`) lives in `expo-file-system/legacy`.
+- **Expo Web + `alphaTab`:** Never `import('@coderline/alphatab')` directly in Metro web bundles (triggers `Cannot use 'import.meta' outside a module`). Always use the local UMD script in `apps/mobile/public/alphatab/alphaTab.min.js`.
+- **Android WebView + `alphaTab`:** Load via inline `source={{ html }}` (`alphatabHtml.ts`) rather than local `require()` HTML file URIs.
+- **`gametabs.net` HTML traps (already handled):**
+  - Search cards wrap `<div class="results-list-item">` **inside** `<a href="/tabs/...">` (parent anchor, not child).
+  - Detail pages include `.how-ratings-work-dialog-example` with a hardcoded `"4.5 average difficulty rating"` preview — **never** read rating pips inside `.dialog` or when embedded JSON explicitly says `null`.
+  - Most older `gametabs.net` tabs genuinely have `num_ratings_difficulty: 0` (which is why our estimator exists!).
+- **Expo Web Audio Playback for GP files:** Visual SVG tablature renders completely offline on web (`enablePlayer: false` for now to avoid SoundFont errors). Native WebView configures remote `sonivox.sf2`.
+- **Bottom Tab Bar Labels (Web):** `tabBarItemStyle: { height: 46 }` currently renders clean icon-only tabs on Expo Web to avoid bottom clipping; adjust if text labels are desired alongside icons.
+- **No unauthorized scraping:** Do not scrape Cloudflare/paywall-gated sites (Ultimate Guitar, Songsterr, Patreon). Keep all site-specific HTML parsing isolated in `apps/api/src/adapters/`.
+
+---
+
+## 8. Current Verification Status
+
+- **Typecheck:** `npm run typecheck` — **0 errors** (`@vgtab/shared`, `@vgtab/api`, `@vgtab/mobile`)
+- **Unit Tests:** `npm test` — **8 test files, 32/32 passing**
+  - `asciiParser.test.ts` (7), `difficultyEstimator.test.ts` (3), `ratings.test.ts` (4), `search.test.ts` (5), `gametabs.test.ts` (5), `nesgametabs.test.ts` (4), `indexer.test.ts` (3), `sample-gp5.test.ts` (1)
+- **Live Browser Verification (`/browser`):** Verified at `390×844` mobile & `1280×800` desktop (Browse, Search, Filter/Sort chips, ASCII dynamic reflow `41→36 cols`, Auto-Scroll, Favorites reload persistence, `alphaTab` GP5 SVG render, live ratings) with **0 console errors**, **0 failed requests**, and **0 horizontal overflow**.
+
+---
+
+## 9. Changelog
+
+- **2026-12-25 (Initial MVP):** Scaffolded monorepo (`packages/shared`, `apps/api`, `apps/mobile`), pure-TS `asciiParser.ts`, Hono + `better-sqlite3` API, rate-limited `gametabs.net` / `nesgametabs.com` / `local-fixtures` adapters, synthetic verified `sample-vgm.gp5`, Expo Router app with ASCII Reader & platform-split `alphaTab` Guitar Pro Reader (Android-safe inline HTML + offline web UMD bundle), offline Favorites, and Local File Import.
+- **2026-12-25 (Difficulty & Quality Ratings):** Added `ratings.ts` (`1.0–5.0` normalization, tiers, labels, nulls-last sorting), SQLite columns `difficulty` & `quality_rating` with safe migrations, adapter parsing, API filter/sort params, Browse filter/sort chips, card & reader badges, and optional Import difficulty picker.
+- **2026-12-25 (Metadata-First Incremental Indexing):** Added `CatalogIndexer` (`indexer.ts`), `sync_state` table, `GET /api/sync/status`, `POST /api/sync`, full SQLite `queryCatalog()` + `hasMore` pagination, initial sync of all 95 `nesgametabs.com` tabs + 20 `gametabs.net` pages (482+ indexed tabs), incremental early-stop checks on subsequent startups, live sync status pill, and `Load More` UI.
+- **2026-12-25 (Lenient & Fuzzy Search):** Added `search.ts` (accent/apostrophe/punctuation normalization + Damerau-Levenshtein typo tolerance + relevance ranking) wired into `db.queryCatalog()`. Fixes `"majoras mask"` → `"Majora's Mask"`, `"pokemon ruby"` → `"Pokémon Ruby"`, transpositions, and reordered words.
+- **2026-12-25 (gametabs `4.5` Bug Fix & Deeper Search):** Fixed `parseGameTabsTabHtml()` ignoring `.how-ratings-work-dialog-example`'s hardcoded `4.5` difficulty preview and treating JSON `null` as authoritative; cleaned 8 corrupted SQLite rows; expanded live `gametabs.net` search from 1 page (30) to 2 pages (60).
+- **2026-12-25 (Estimated Difficulty):** Added `difficultyEstimator.ts` (dual fingerstyle/lead heuristic scoring `1.0–5.0`), `difficultyEstimated` flag & SQLite `difficulty_estimated` column, startup backfill for cached tabs, automatic estimation on lazy `fetchTab()` and `.txt` imports, and dashed `~X.X (Est.)` badges in the UI.
+- **2026-12-25 (Docs):** Created `PROJECT_CONTEXT.md` and `AGENTS.md` for persistent multi-AI context tracking.

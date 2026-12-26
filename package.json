@@ -1,0 +1,20 @@
+{
+  "name": "vgtab-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@vgtab/api",
+    "dev:web": "npm run web --workspace=@vgtab/mobile",
+    "dev:mobile": "npm run start --workspace=@vgtab/mobile",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck --workspace=@vgtab/shared && npm run typecheck --workspace=@vgtab/api && npm run typecheck --workspace=@vgtab/mobile"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

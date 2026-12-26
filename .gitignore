@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.expo/
+.expo-shared/
+web-build/
+*.log
+apps/api/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+.env.local

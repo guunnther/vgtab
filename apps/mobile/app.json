@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "VGTab",
+    "slug": "vgtab",
+    "version": "0.1.0",
+    "scheme": "vgtab",
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0B0E14",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vgtab.app"
+    },
+    "android": {
+      "package": "com.vgtab.app",
+      "edgeToEdgeEnabled": true
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "VGTab — Video Game Guitar Tabs",
+      "themeColor": "#0B0E14",
+      "backgroundColor": "#0B0E14"
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}
