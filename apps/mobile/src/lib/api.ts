@@ -11,7 +11,9 @@ import type {
 import { Platform } from 'react-native';
 import { localMobileBackend } from './localBackend';
 
-const API_URL_STORAGE_KEY = 'vgtab:api-base-url:v1';
+// Bumped to v2 so phones upgrading from the earlier PC-server build automatically
+// switch to Standalone On-Device Mode instead of remaining stuck on an old LAN IP.
+const API_URL_STORAGE_KEY = 'vgtab:remote-api-url:v2';
 
 /**
  * Default backend mode:

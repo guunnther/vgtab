@@ -290,6 +290,19 @@ export default function BrowseScreen() {
               <Pressable onPress={() => refetch()} style={styles.retryBtn}>
                 <Text style={styles.retryText}>Retry</Text>
               </Pressable>
+              {Platform.OS !== 'web' && !isStandaloneMode() ? (
+                <Pressable
+                  onPress={async () => {
+                    await setApiBaseUrl('');
+                    setServerUrlDraft('');
+                    await queryClient.invalidateQueries({ queryKey: ['tabs'] });
+                    await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
+                  }}
+                  style={styles.retryBtn}
+                >
+                  <Text style={styles.retryText}>Use On-Device Mode</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 onPress={() => {
                   setServerUrlDraft(getApiBaseUrl());
