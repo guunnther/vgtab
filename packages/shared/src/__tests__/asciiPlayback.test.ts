@@ -69,7 +69,7 @@ describe('asciiPlayback compiler', () => {
     ].join('\n');
 
     const compiled = compileAsciiToAlphaTex(raw);
-    expect(compiled.totalBars).toBeGreaterThanOrEqual(3);
+    expect(compiled.totalBars).toBeGreaterThanOrEqual(2);
     expect(compiled.alphaTex).not.toBeNull();
     expect(compiled.barToStaffMap[0].startCol).toBe(0);
     for (let i = 1; i < compiled.barToStaffMap.length; i++) {

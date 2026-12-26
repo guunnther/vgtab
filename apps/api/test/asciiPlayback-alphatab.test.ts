@@ -26,4 +26,61 @@ describe('alphaTab round-trip for compiled ASCII fixtures', () => {
       expect(score.tracks[0].staves[0].bars.length).toBe(compiled.totalBars);
     }
   });
+
+  it('never overlaps non-chord notes across split barless measures (Zelda medley regression)', () => {
+    const raw = [
+      'e|---------2h-4--5-------------2h-4--5-----------------|',
+      'B|-----2-----------------2-----------------------------|',
+      'G|-----------------------------------------------------|',
+      'D|-----------------------------------------------------|',
+      'A|-----------------------------------------------------|',
+      'E|-----------------------------------------------------|',
+      '',
+      'e|---------2h-4--5-------------2h-4--5-----------------|',
+      'B|-----3-----------------3-----------------------------|',
+      'G|-----------------------------------------------------|',
+      'D|-----------------------------------------------------|',
+      'A|-----------------------------------------------------|',
+      'E|-----------------------------------------------------|',
+    ].join('\n');
+
+    const compiled = compileAsciiToAlphaTex(raw, { title: 'Zelda Medley Repro' });
+    expect(compiled.alphaTex).not.toBeNull();
+    // Should emit standard 4/4 (not 1/1) so metronome & count-in click 4 times/bar
+    expect(compiled.alphaTex).not.toContain('\\ts 1 1');
+
+    const settings = new alphaTab.Settings();
+    const importer = new alphaTab.importer.AlphaTexImporter();
+    importer.initFromString(compiled.alphaTex!, settings);
+    const score = importer.readScore();
+
+    const midiFile = new alphaTab.midi.MidiFile();
+    const handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile);
+    new alphaTab.midi.MidiFileGenerator(score, settings, handler).generate();
+
+    const noteOnsByTick = new Map<number, number[]>();
+    for (const ev of midiFile.events) {
+      if (ev.type === alphaTab.midi.MidiEventType.NoteOn) {
+        const noteOn = ev as alphaTab.midi.NoteOnEvent;
+        const list = noteOnsByTick.get(noteOn.tick) ?? [];
+        list.push(noteOn.noteKey);
+        noteOnsByTick.set(noteOn.tick, list);
+      }
+    }
+
+    // All 16 notes in this monophonic line must fire at strictly distinct ticks
+    const noteOnEvents = midiFile.events.filter(
+      (ev) => ev.type === alphaTab.midi.MidiEventType.NoteOn,
+    );
+    expect(noteOnEvents.length).toBe(16);
+    for (const [, notes] of noteOnsByTick) {
+      expect(notes.length).toBe(1);
+    }
+
+    // Feel modes must order strictly: double < normal < half duration
+    const half = compileAsciiToAlphaTex(raw, { feel: 'half' });
+    const double = compileAsciiToAlphaTex(raw, { feel: 'double' });
+    expect(double.estimatedDurationSec).toBeLessThan(compiled.estimatedDurationSec);
+    expect(compiled.estimatedDurationSec).toBeLessThan(half.estimatedDurationSec);
+  });
 });

@@ -40,6 +40,10 @@ export interface PlaybackEvent {
   columnIndex: number;
   /** Quantized alphaTex duration denominator: 1, 2, 4, 8, 16, or 32 */
   durationDenom: 1 | 2 | 4 | 8 | 16 | 32;
+  /** True when event is a dotted duration (e.g. :4 r{d} = 3 eighth notes) */
+  dotted?: boolean;
+  /** Duration in exact 1/16th-note units (1..16) */
+  sixteenthUnits?: number;
   /** True when event is a rest (leading dash gap before first note in a bar) */
   isRest: boolean;
   notes: PlaybackNote[];
@@ -148,20 +152,98 @@ export function extractPlaybackMetadata(
   return { bpm, capo, tuning };
 }
 
-function quantizeDuration(
+interface RawMeasureEvent {
+  columnIndex: number;
+  notes: PlaybackNote[];
+}
+
+interface ParsedFullMeasure {
+  staffIndex: number;
+  staff: StaffBlock;
+  measureIndex: number;
+  width: number;
+  rawEvents: RawMeasureEvent[];
+}
+
+/**
+ * Supported single-token durations expressed in exact 1/16th-note units:
+ * 1 (:16), 2 (:8), 3 (:8{d}), 4 (:4), 6 (:4{d}), 8 (:2), 12 (:2{d}), 16 (:1)
+ */
+const SUPPORTED_SIXTEENTH_UNITS: ReadonlyArray<{
+  units: number;
+  denom: 1 | 2 | 4 | 8 | 16;
+  dotted: boolean;
+}> = [
+  { units: 1, denom: 16, dotted: false },
+  { units: 2, denom: 8, dotted: false },
+  { units: 3, denom: 8, dotted: true },
+  { units: 4, denom: 4, dotted: false },
+  { units: 6, denom: 4, dotted: true },
+  { units: 8, denom: 2, dotted: false },
+  { units: 12, denom: 2, dotted: true },
+  { units: 16, denom: 1, dotted: false },
+];
+
+const MAX_BAR_UNITS = 16;
+const MAX_ALPHA_TS_NUMERATOR = 32;
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return Math.max(1, x);
+}
+
+/**
+ * Reduce a bar's total 1/16th-note units to an exact alphaTex time signature
+ * `num / denom` that alphaTab guarantees will neither overflow nor pad silence.
+ */
+function exactTimeSignatureForUnits(totalUnits: number): { num: number; denom: number } {
+  const safeUnits = Math.max(1, Math.round(totalUnits));
+  const divisor = gcd(safeUnits, 16);
+  let num = safeUnits / divisor;
+  let denom = 16 / divisor;
+  // alphaTab supports time signature numerators up to 32
+  while (num > MAX_ALPHA_TS_NUMERATOR && denom > 1 && num % 2 === 0) {
+    num /= 2;
+    denom /= 2;
+  }
+  // Keep at least quarter-note beat subdivision so metronome & count-in click naturally (4/4 instead of 1/1)
+  while (denom < 4 && num * 2 <= MAX_ALPHA_TS_NUMERATOR) {
+    num *= 2;
+    denom *= 2;
+  }
+  if (num > MAX_ALPHA_TS_NUMERATOR) {
+    num = MAX_ALPHA_TS_NUMERATOR;
+  }
+  return { num, denom };
+}
+
+function quantizeToSixteenthUnits(
   deltaCols: number,
-  avgColsPerBeat: number,
+  colsPerBeat: number,
   feel: PlaybackFeel,
-): 1 | 2 | 4 | 8 | 16 | 32 {
-  const feelScale = feel === 'half' ? 0.5 : feel === 'double' ? 2 : 1;
-  const beats = (deltaCols / Math.max(1, avgColsPerBeat)) * feelScale;
-  // beats = 4 -> whole (1), 2 -> half (2), 1 -> quarter (4), 0.5 -> eighth (8), 0.25 -> 16th (16)
-  if (beats >= 3.0) return 1;
-  if (beats >= 1.5) return 2;
-  if (beats >= 0.72) return 4;
-  if (beats >= 0.36) return 8;
-  if (beats >= 0.17) return 16;
-  return 32;
+): { units: number; denom: 1 | 2 | 4 | 8 | 16; dotted: boolean } {
+  // feel = 'double' plays 2x faster (half the beat value); 'half' plays 2x slower (double the beat value)
+  const feelDivisor = feel === 'half' ? 0.5 : feel === 'double' ? 2 : 1;
+  const beats = deltaCols / Math.max(1, colsPerBeat) / feelDivisor;
+  const targetUnits = Math.max(1, Math.min(16, beats * 4));
+
+  let best = SUPPORTED_SIXTEENTH_UNITS[0];
+  let bestDiff = Math.abs(targetUnits - best.units);
+  for (let i = 1; i < SUPPORTED_SIXTEENTH_UNITS.length; i++) {
+    const candidate = SUPPORTED_SIXTEENTH_UNITS[i];
+    const diff = Math.abs(targetUnits - candidate.units);
+    if (diff < bestDiff) {
+      best = candidate;
+      bestDiff = diff;
+    }
+  }
+  return best;
 }
 
 function detectTechnique(row: string, startCol: number, endCol: number): PlaybackTechnique {
@@ -177,16 +259,15 @@ function detectTechnique(row: string, startCol: number, endCol: number): Playbac
   return 'normal';
 }
 
-function parseMeasureColumns(
+function extractRawMeasureEvents(
   staff: StaffBlock,
   measure: string[],
-  feel: PlaybackFeel,
-): { events: PlaybackEvent[]; width: number } {
+): { rawEvents: RawMeasureEvent[]; width: number } {
   const numStrings = staff.strings.length;
   const width = Math.max(...measure.map((r) => r.length), 0);
-  if (numStrings === 0 || width === 0) return { events: [], width: 0 };
+  if (numStrings === 0 || width === 0) return { rawEvents: [], width: 0 };
 
-  const rawEvents: Array<{ columnIndex: number; notes: PlaybackNote[] }> = [];
+  const rawEvents: RawMeasureEvent[] = [];
   let col = 0;
 
   while (col < width) {
@@ -236,20 +317,52 @@ function parseMeasureColumns(
     col += maxStep;
   }
 
-  if (rawEvents.length === 0) {
-    return { events: [], width };
-  }
+  return { rawEvents, width };
+}
 
-  // Estimate column density per beat: treat a typical ~16-char ASCII measure as 4 beats
-  const avgColsPerBeat = Math.max(2.5, Math.min(8, width / 4));
+/**
+ * Estimate a single consistent column-to-beat scale across the whole tab
+ * from median inter-note spacing so sparse bars don't crawl and dense riffs
+ * don't race.
+ */
+function estimateGlobalColsPerBeat(measures: ParsedFullMeasure[]): number {
+  const gaps: number[] = [];
+  for (const m of measures) {
+    for (let i = 1; i < m.rawEvents.length; i++) {
+      const delta = m.rawEvents[i].columnIndex - m.rawEvents[i - 1].columnIndex;
+      if (delta >= 1 && delta <= 16) {
+        gaps.push(delta);
+      }
+    }
+  }
+  if (gaps.length === 0) return 4;
+  gaps.sort((a, b) => a - b);
+  const median = gaps[Math.floor(gaps.length / 2)];
+  // Dense tabs (typical gap 2–5 cols) treat median gap as an 8th note (0.5 beat).
+  // Sparse chord tabs (median gap >= 6 cols) treat it as a quarter note (1 beat).
+  const rawColsPerBeat = median >= 6 ? median : median * 2;
+  return Math.max(3, Math.min(10, rawColsPerBeat));
+}
+
+function buildMeasureEvents(
+  parsed: ParsedFullMeasure,
+  colsPerBeat: number,
+  feel: PlaybackFeel,
+): PlaybackEvent[] {
+  const { rawEvents, width } = parsed;
+  if (rawEvents.length === 0) return [];
+
   const events: PlaybackEvent[] = [];
 
-  // Optional leading rest if measure starts with noticeable dash space
+  // Optional leading rest when a measure begins with meaningful dash space
   const firstCol = rawEvents[0].columnIndex;
-  if (firstCol >= Math.round(avgColsPerBeat * 0.6)) {
+  if (firstCol >= Math.max(2, Math.round(colsPerBeat * 0.45))) {
+    const restQ = quantizeToSixteenthUnits(Math.min(firstCol, colsPerBeat * 2), colsPerBeat, feel);
     events.push({
       columnIndex: 0,
-      durationDenom: quantizeDuration(firstCol, avgColsPerBeat, feel),
+      durationDenom: restQ.denom,
+      dotted: restQ.dotted,
+      sixteenthUnits: restQ.units,
       isRest: true,
       notes: [],
     });
@@ -257,53 +370,102 @@ function parseMeasureColumns(
 
   for (let i = 0; i < rawEvents.length; i++) {
     const curr = rawEvents[i];
-    const nextCol = i + 1 < rawEvents.length ? rawEvents[i + 1].columnIndex : width;
-    const delta = Math.max(1, nextCol - curr.columnIndex);
+    const hasNext = i + 1 < rawEvents.length;
+    const rawDelta = hasNext ? rawEvents[i + 1].columnIndex - curr.columnIndex : width - curr.columnIndex;
+    // Cap trailing bar silence so long empty dash tails don't drag out transitions
+    const delta = hasNext
+      ? Math.max(1, rawDelta)
+      : Math.max(1, Math.min(rawDelta, colsPerBeat * 2.5));
+    const q = quantizeToSixteenthUnits(delta, colsPerBeat, feel);
+
+    const nextNotes = hasNext ? rawEvents[i + 1].notes : [];
+    const notes: PlaybackNote[] = curr.notes.map((n) => {
+      if (n.technique === 'hammer' || n.technique === 'pull') {
+        const sameStringFollows =
+          hasNext &&
+          rawDelta <= colsPerBeat * 1.1 &&
+          nextNotes.some((nn) => nn.alphaString === n.alphaString);
+        if (!sameStringFollows) {
+          return { ...n, technique: 'normal' };
+        }
+      }
+      return n;
+    });
+
     events.push({
       columnIndex: curr.columnIndex,
-      durationDenom: quantizeDuration(delta, avgColsPerBeat, feel),
+      durationDenom: q.denom,
+      dotted: q.dotted,
+      sixteenthUnits: q.units,
       isRest: false,
-      notes: curr.notes,
+      notes,
     });
   }
 
-  return { events, width };
+  return events;
 }
 
-function splitLongBarlessMeasure(
-  measure: string[],
-  chunkCols = 16,
-): Array<{ rows: string[]; startCol: number; endCol: number }> {
-  const width = Math.max(...measure.map((r) => r.length), 0);
-  if (width <= 32) {
-    return [{ rows: measure, startCol: 0, endCol: width }];
+/**
+ * Partition a measure's quantized events into one or more bars without ever
+ * slicing inside a note sustain or exceeding alphaTab's bar-length limits.
+ */
+function partitionMeasureIntoBars(
+  events: PlaybackEvent[],
+  measureWidth: number,
+): Array<{ events: PlaybackEvent[]; startCol: number; endCol: number; totalUnits: number }> {
+  if (events.length === 0) return [];
+
+  const totalMeasureUnits = events.reduce((sum, ev) => sum + (ev.sixteenthUnits ?? 4), 0);
+  // Keep normal measures (up to 24 sixteenth units = 6 beats) together as a single exact-duration bar
+  if (totalMeasureUnits <= 24) {
+    return [{ events, startCol: 0, endCol: measureWidth, totalUnits: totalMeasureUnits }];
   }
 
-  const chunks: Array<{ rows: string[]; startCol: number; endCol: number }> = [];
-  let cursor = 0;
-  while (cursor < width) {
-    let end = Math.min(width, cursor + chunkCols);
-    // Avoid slicing across a multi-digit fret
-    while (
-      end < width &&
-      measure.some(
-        (row) =>
-          row[end - 1] >= '0' &&
-          row[end - 1] <= '9' &&
-          row[end] >= '0' &&
-          row[end] <= '9',
-      )
-    ) {
-      end += 1;
+  const bars: Array<{ events: PlaybackEvent[]; startCol: number; endCol: number; totalUnits: number }> = [];
+  let current: PlaybackEvent[] = [];
+  let currentUnits = 0;
+  let barStartCol = 0;
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    const units = ev.sixteenthUnits ?? 4;
+
+    if (current.length > 0 && currentUnits + units > MAX_BAR_UNITS) {
+      // Clear dangling hammer-on/pull-off across the bar split boundary
+      const lastEv = current[current.length - 1];
+      const cleanedLast: PlaybackEvent = {
+        ...lastEv,
+        notes: lastEv.notes.map((n) =>
+          n.technique === 'hammer' || n.technique === 'pull' ? { ...n, technique: 'normal' } : n,
+        ),
+      };
+      current[current.length - 1] = cleanedLast;
+
+      bars.push({
+        events: current,
+        startCol: barStartCol,
+        endCol: ev.columnIndex,
+        totalUnits: currentUnits,
+      });
+      barStartCol = ev.columnIndex;
+      current = [];
+      currentUnits = 0;
     }
-    chunks.push({
-      rows: measure.map((row) => row.slice(cursor, end)),
-      startCol: cursor,
-      endCol: end,
-    });
-    cursor = end;
+
+    current.push(ev);
+    currentUnits += units;
   }
-  return chunks;
+
+  if (current.length > 0) {
+    bars.push({
+      events: current,
+      startCol: barStartCol,
+      endCol: measureWidth,
+      totalUnits: currentUnits,
+    });
+  }
+
+  return bars;
 }
 
 function formatNoteToken(note: PlaybackNote): string {
@@ -323,15 +485,16 @@ function formatNoteToken(note: PlaybackNote): string {
 
 function formatEventToken(ev: PlaybackEvent): string {
   const durPrefix = `:${ev.durationDenom}`;
-  if (ev.isRest) return `${durPrefix} r`;
+  const dotSuffix = ev.dotted ? '{d}' : '';
+  if (ev.isRest) return `${durPrefix} r${dotSuffix}`;
   if (ev.notes.length === 1) {
-    return `${durPrefix} ${formatNoteToken(ev.notes[0])}`;
+    return `${durPrefix} ${formatNoteToken(ev.notes[0])}${dotSuffix}`;
   }
-  // Chord group :dur (note.string note.string ...)
+  // Chord group :dur (note.string note.string ...){d?}
   const inside = ev.notes
     .map((n) => (n.technique === 'dead' ? `x.${n.alphaString}` : `${n.fret}.${n.alphaString}`))
     .join(' ');
-  return `${durPrefix} (${inside})`;
+  return `${durPrefix} (${inside})${dotSuffix}`;
 }
 
 /**
@@ -371,41 +534,59 @@ export function compileAsciiToAlphaTex(
   const feel = options.feel ?? 'normal';
   const program = options.program ?? GUITAR_VOICES[0].program;
 
-  const playbackMeasures: PlaybackMeasure[] = [];
-  const barToStaffMap: BarStaffMapping[] = [];
-  const barStrings: string[] = [];
-  let totalBeats = 0;
-
+  const parsedMeasures: ParsedFullMeasure[] = [];
   for (const { staffIndex, staff } of staves) {
     // Only compile staves matching primary string count so alphaTex stays valid
     if (staff.strings.length !== firstStringCount) continue;
 
     for (let mIdx = 0; mIdx < staff.measures.length; mIdx++) {
-      const subMeasures = splitLongBarlessMeasure(staff.measures[mIdx], 16);
-      for (const sub of subMeasures) {
-        const parsed = parseMeasureColumns(staff, sub.rows, feel);
-        if (parsed.events.length === 0) continue;
+      const { rawEvents, width } = extractRawMeasureEvents(staff, staff.measures[mIdx]);
+      if (rawEvents.length === 0) continue;
+      parsedMeasures.push({
+        staffIndex,
+        staff,
+        measureIndex: mIdx,
+        width,
+        rawEvents,
+      });
+    }
+  }
 
-        playbackMeasures.push({
-          staffIndex,
-          measureIndex: mIdx,
-          width: parsed.width,
-          events: parsed.events,
-        });
-        barToStaffMap.push({
-          staffIndex,
-          measureIndex: mIdx,
-          startCol: sub.startCol,
-          endCol: sub.endCol,
-        });
+  if (parsedMeasures.length === 0) return empty;
 
-        const tokens = parsed.events.map(formatEventToken).join(' ');
-        barStrings.push(tokens);
+  const colsPerBeat = estimateGlobalColsPerBeat(parsedMeasures);
+  const playbackMeasures: PlaybackMeasure[] = [];
+  const barToStaffMap: BarStaffMapping[] = [];
+  const barStrings: string[] = [];
+  let totalBeats = 0;
+  let lastTsKey = '4/4';
 
-        for (const ev of parsed.events) {
-          totalBeats += 4 / ev.durationDenom;
-        }
-      }
+  for (const pm of parsedMeasures) {
+    const events = buildMeasureEvents(pm, colsPerBeat, feel);
+    const bars = partitionMeasureIntoBars(events, pm.width);
+
+    for (const bar of bars) {
+      const ts = exactTimeSignatureForUnits(bar.totalUnits);
+      const tsKey = `${ts.num}/${ts.denom}`;
+      const tsPrefix = tsKey !== lastTsKey ? `\\ts ${ts.num} ${ts.denom} ` : '';
+      lastTsKey = tsKey;
+
+      playbackMeasures.push({
+        staffIndex: pm.staffIndex,
+        measureIndex: pm.measureIndex,
+        width: Math.max(1, bar.endCol - bar.startCol),
+        events: bar.events,
+      });
+      barToStaffMap.push({
+        staffIndex: pm.staffIndex,
+        measureIndex: pm.measureIndex,
+        startCol: bar.startCol,
+        endCol: bar.endCol,
+      });
+
+      const tokens = bar.events.map(formatEventToken).join(' ');
+      barStrings.push(`${tsPrefix}${tokens}`);
+      totalBeats += bar.totalUnits / 4;
     }
   }
 
