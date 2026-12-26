@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { buildAlphaTabHtml } from '@/lib/alphatabHtml';
@@ -20,6 +21,7 @@ export function GuitarProViewer({
   isDarkMode,
 }: GuitarProViewerProps) {
   const { palette, toggleDarkMode } = useReaderPrefs();
+  const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
   const [loadingScore, setLoadingScore] = useState(true);
@@ -122,7 +124,11 @@ export function GuitarProViewer({
       <View
         style={[
           styles.toolbar,
-          { backgroundColor: palette.toolbarBg, borderTopColor: palette.border },
+          {
+            backgroundColor: palette.toolbarBg,
+            borderTopColor: palette.border,
+            paddingBottom: Math.max(insets.bottom, 10),
+          },
         ]}
       >
         <View style={styles.row}>

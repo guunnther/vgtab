@@ -6,22 +6,25 @@ import {
   ActivityIndicator,
   FlatList,
   Modal,
+  Platform,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import type { DifficultyTier, TabSortOption } from '@vgtab/shared';
 import { FilterChips } from '@/components/FilterChips';
 import { TabCard } from '@/components/TabCard';
 import { useLibrary } from '@/context/LibraryContext';
 import {
+  clearCacheAndResync,
   fetchSyncStatus,
   fetchTabs,
   getApiBaseUrl,
+  isStandaloneMode,
   loadSavedApiBaseUrl,
   setApiBaseUrl,
   triggerSync,
@@ -154,7 +157,7 @@ export default function BrowseScreen() {
   }, [data]);
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
       <View style={styles.container}>
         {/* Header */}
         <View style={styles.header}>
@@ -354,7 +357,7 @@ export default function BrowseScreen() {
         )}
       </View>
 
-      {/* Server URL Settings Modal for physical Android phones over LAN/Wi-Fi */}
+      {/* Backend Mode / Server URL Modal */}
       <Modal
         visible={serverModalOpen}
         transparent
@@ -363,20 +366,42 @@ export default function BrowseScreen() {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>VGTab API Server URL</Text>
+            <Text style={styles.modalTitle}>Backend &amp; Cache Settings</Text>
             <Text style={styles.modalHint}>
-              On a phone over Wi-Fi, enter your PC&apos;s LAN IP and port 8787 (e.g. http://192.168.1.219:8787). Leave blank to reset to default.
+              {Platform.OS === 'web'
+                ? 'Expo Web uses your VGTab API server URL (default http://localhost:8787).'
+                : isStandaloneMode()
+                  ? 'Running in Standalone On-Device Mode — tabs and index are cached directly on your phone with no PC needed. Optionally enter a PC API URL below to override.'
+                  : `Connected to remote API: ${getApiBaseUrl()}. Clear the field and save to return to Standalone On-Device Mode.`}
             </Text>
             <TextInput
               value={serverUrlDraft}
               onChangeText={setServerUrlDraft}
-              placeholder="http://192.168.1.219:8787"
+              placeholder={
+                Platform.OS === 'web'
+                  ? 'http://localhost:8787'
+                  : 'Leave blank for Standalone Mode'
+              }
               placeholderTextColor={darkPalette.textMuted}
               style={styles.modalInput}
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
             />
+            {isStandaloneMode() ? (
+              <Pressable
+                onPress={async () => {
+                  await clearCacheAndResync();
+                  setServerModalOpen(false);
+                  await queryClient.invalidateQueries({ queryKey: ['tabs'] });
+                  await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
+                }}
+                style={styles.clearCacheBtn}
+              >
+                <Ionicons name="refresh-outline" size={15} color={darkPalette.warning} />
+                <Text style={styles.clearCacheText}>Clear Cache &amp; Re-index</Text>
+              </Pressable>
+            ) : null}
             <View style={styles.modalButtons}>
               <Pressable
                 onPress={() => setServerModalOpen(false)}
@@ -643,6 +668,22 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: '#0B0E14',
+  },
+  clearCacheBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    backgroundColor: darkPalette.warningSoft,
+  },
+  clearCacheText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: darkPalette.warning,
   },
   loadMoreText: {
     fontSize: 13,

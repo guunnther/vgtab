@@ -13,6 +13,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   calculateMaxCharsPerLine,
   formatStaffBlock,
@@ -51,6 +52,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
     setAutoScrollSpeed,
   } = useReaderPrefs();
 
+  const insets = useSafeAreaInsets();
   const [containerWidth, setContainerWidth] = useState(390);
   const [isAutoScrolling, setIsAutoScrolling] = useState(false);
 
@@ -264,6 +266,7 @@ export function AsciiTabReader({ rawContent, headerSlot }: AsciiTabReaderProps) 
           {
             backgroundColor: palette.toolbarBg,
             borderTopColor: palette.border,
+            paddingBottom: Math.max(insets.bottom, 10),
           },
         ]}
       >

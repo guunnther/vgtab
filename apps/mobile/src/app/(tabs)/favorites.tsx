@@ -4,12 +4,12 @@ import React, { useMemo, useState } from 'react';
 import {
   FlatList,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { TabCard } from '@/components/TabCard';
 import { useLibrary } from '@/context/LibraryContext';
 import { darkPalette } from '@/theme/tokens';
@@ -28,7 +28,7 @@ export default function FavoritesScreen() {
   const numColumns = width >= 860 ? 2 : 1;
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
       <View style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.title}>Offline Library</Text>

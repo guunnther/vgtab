@@ -9,59 +9,102 @@ import type {
   UnifiedTab,
 } from '@vgtab/shared';
 import { Platform } from 'react-native';
+import { localMobileBackend } from './localBackend';
 
 const API_URL_STORAGE_KEY = 'vgtab:api-base-url:v1';
 
-function resolveDefaultBaseUrl(): string {
+/**
+ * Default backend mode:
+ * - Native (Android / iOS): 'standalone' (runs on-device with persistent disk cache, no PC needed!)
+ * - Web: 'remote' (uses apps/api Hono server because browser CORS blocks direct fetches)
+ */
+function resolveDefaultRemoteUrl(): string {
   if (process.env.EXPO_PUBLIC_API_URL) {
     return process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
-  }
-  if (Platform.OS === 'android') {
-    // Default for Android emulator; physical phones can override via EXPO_PUBLIC_API_URL
-    // or the in-app Server URL setting saved in AsyncStorage.
-    return 'http://10.0.2.2:8787';
   }
   return 'http://localhost:8787';
 }
 
-let currentBaseUrl = resolveDefaultBaseUrl();
+let customRemoteUrl: string | null =
+  Platform.OS === 'web'
+    ? resolveDefaultRemoteUrl()
+    : process.env.EXPO_PUBLIC_API_URL
+      ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '')
+      : null;
+
+export function isStandaloneMode(): boolean {
+  return Platform.OS !== 'web' && !customRemoteUrl;
+}
 
 export function getApiBaseUrl(): string {
-  return currentBaseUrl;
+  return customRemoteUrl ?? '';
+}
+
+export function getLocalFixtureBinary(tabId: string): string | null {
+  if (Platform.OS === 'web') return null;
+  return localMobileBackend.getLocalFixtureBinary(tabId);
 }
 
 export async function loadSavedApiBaseUrl(): Promise<string> {
+  if (Platform.OS === 'web') {
+    try {
+      const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
+      if (saved && /^https?:\/\/.+/i.test(saved.trim())) {
+        customRemoteUrl = saved.trim().replace(/\/+$/, '');
+      }
+    } catch {
+      // Keep default web URL
+    }
+    return customRemoteUrl ?? resolveDefaultRemoteUrl();
+  }
+
   try {
     const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
     if (saved && /^https?:\/\/.+/i.test(saved.trim())) {
-      currentBaseUrl = saved.trim().replace(/\/+$/, '');
+      customRemoteUrl = saved.trim().replace(/\/+$/, '');
+      return customRemoteUrl;
     }
   } catch {
-    // Keep default URL
+    // Keep standalone mode
   }
-  return currentBaseUrl;
+
+  customRemoteUrl = process.env.EXPO_PUBLIC_API_URL
+    ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '')
+    : null;
+
+  if (!customRemoteUrl) {
+    await localMobileBackend.ensureInitialized();
+  }
+  return customRemoteUrl ?? '';
 }
 
 export async function setApiBaseUrl(url: string): Promise<string> {
   const normalized = url.trim().replace(/\/+$/, '');
   if (!normalized) {
-    currentBaseUrl = resolveDefaultBaseUrl();
     await AsyncStorage.removeItem(API_URL_STORAGE_KEY).catch(() => undefined);
-    return currentBaseUrl;
+    if (Platform.OS === 'web') {
+      customRemoteUrl = resolveDefaultRemoteUrl();
+      return customRemoteUrl;
+    }
+    customRemoteUrl = null;
+    await localMobileBackend.ensureInitialized();
+    return '';
   }
+
   const withScheme = /^https?:\/\//i.test(normalized)
     ? normalized
     : `http://${normalized}`;
-  currentBaseUrl = withScheme;
+  customRemoteUrl = withScheme;
   await AsyncStorage.setItem(API_URL_STORAGE_KEY, withScheme).catch(() => undefined);
-  return currentBaseUrl;
+  return customRemoteUrl;
 }
 
 export function resolveApiAssetUrl(relativeOrAbsoluteUrl: string): string {
   if (/^https?:\/\//i.test(relativeOrAbsoluteUrl)) {
     return relativeOrAbsoluteUrl;
   }
-  return `${currentBaseUrl}${relativeOrAbsoluteUrl.startsWith('/') ? '' : '/'}${relativeOrAbsoluteUrl}`;
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+  return `${base}${relativeOrAbsoluteUrl.startsWith('/') ? '' : '/'}${relativeOrAbsoluteUrl}`;
 }
 
 export interface SearchTabsParams {
@@ -76,6 +119,11 @@ export interface SearchTabsParams {
 }
 
 export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSearchResponse> {
+  if (isStandaloneMode()) {
+    return localMobileBackend.searchTabs(params);
+  }
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
   const qs = new URLSearchParams();
   if (params.q?.trim()) qs.set('q', params.q.trim());
   if (params.console && params.console !== 'All') qs.set('console', params.console);
@@ -88,7 +136,7 @@ export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSear
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.offset) qs.set('offset', String(params.offset));
 
-  const res = await fetch(`${currentBaseUrl}/api/tabs?${qs.toString()}`);
+  const res = await fetch(`${base}/api/tabs?${qs.toString()}`);
   if (!res.ok) {
     throw new Error(`API error (${res.status}) while loading tabs`);
   }
@@ -96,7 +144,13 @@ export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSear
 }
 
 export async function fetchSyncStatus(): Promise<SyncStatusResponse> {
-  const res = await fetch(`${currentBaseUrl}/api/sync/status`);
+  if (isStandaloneMode()) {
+    await localMobileBackend.ensureInitialized();
+    return localMobileBackend.getSyncStatus();
+  }
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+  const res = await fetch(`${base}/api/sync/status`);
   if (!res.ok) {
     throw new Error(`API error (${res.status}) while checking sync status`);
   }
@@ -104,7 +158,14 @@ export async function fetchSyncStatus(): Promise<SyncStatusResponse> {
 }
 
 export async function triggerSync(expandPages = 0): Promise<SyncStatusResponse> {
-  const res = await fetch(`${currentBaseUrl}/api/sync`, {
+  if (isStandaloneMode()) {
+    await localMobileBackend.ensureInitialized();
+    void localMobileBackend.runSync(expandPages);
+    return localMobileBackend.getSyncStatus();
+  }
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+  const res = await fetch(`${base}/api/sync`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(expandPages > 0 ? { expandPages } : {}),
@@ -115,8 +176,22 @@ export async function triggerSync(expandPages = 0): Promise<SyncStatusResponse> 
   return (await res.json()) as SyncStatusResponse;
 }
 
+export async function clearCacheAndResync(): Promise<SyncStatusResponse | null> {
+  if (isStandaloneMode()) {
+    await localMobileBackend.ensureInitialized();
+    void localMobileBackend.clearAndResync();
+    return localMobileBackend.getSyncStatus();
+  }
+  return null;
+}
+
 export async function fetchTabDetail(id: string): Promise<{ tab: UnifiedTab; warning?: string | null }> {
-  const res = await fetch(`${currentBaseUrl}/api/tabs/${encodeURIComponent(id)}`);
+  if (isStandaloneMode()) {
+    return localMobileBackend.getTabDetail(id);
+  }
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+  const res = await fetch(`${base}/api/tabs/${encodeURIComponent(id)}`);
   if (!res.ok) {
     throw new Error(`Tab not found (${res.status})`);
   }
@@ -124,9 +199,14 @@ export async function fetchTabDetail(id: string): Promise<{ tab: UnifiedTab; war
 }
 
 export async function fetchGames(consoleFilter?: string): Promise<GamesListResponse> {
+  if (isStandaloneMode()) {
+    return { games: [], warnings: [] };
+  }
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
   const qs = new URLSearchParams();
   if (consoleFilter && consoleFilter !== 'All') qs.set('console', consoleFilter);
-  const res = await fetch(`${currentBaseUrl}/api/games?${qs.toString()}`);
+  const res = await fetch(`${base}/api/games?${qs.toString()}`);
   if (!res.ok) {
     throw new Error(`API error (${res.status}) while loading games`);
   }
@@ -134,7 +214,10 @@ export async function fetchGames(consoleFilter?: string): Promise<GamesListRespo
 }
 
 export async function fetchConsoles(): Promise<ConsoleSummary[]> {
-  const res = await fetch(`${currentBaseUrl}/api/consoles`);
+  if (isStandaloneMode()) return [];
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+  const res = await fetch(`${base}/api/consoles`);
   if (!res.ok) return [];
   const data = (await res.json()) as { consoles: ConsoleSummary[] };
   return data.consoles;

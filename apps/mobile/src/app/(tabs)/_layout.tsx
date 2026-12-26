@@ -1,9 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import React from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { darkPalette } from '@/theme/tokens';
 
 export default function TabsLayout() {
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, 8);
+
   return (
     <Tabs
       screenOptions={{
@@ -14,19 +18,17 @@ export default function TabsLayout() {
           backgroundColor: darkPalette.headerBg,
           borderTopColor: darkPalette.border,
           borderTopWidth: 1,
-          minHeight: 62,
+          height: 54 + bottomInset,
           paddingTop: 6,
-          paddingBottom: 10,
+          paddingBottom: bottomInset,
         },
         tabBarItemStyle: {
           paddingVertical: 2,
-          height: 46,
         },
         tabBarLabelStyle: {
           fontSize: 11,
           lineHeight: 14,
           fontWeight: '600',
-          marginBottom: 2,
         },
       }}
     >

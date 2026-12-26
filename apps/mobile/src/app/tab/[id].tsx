@@ -15,7 +15,7 @@ import { AsciiTabReader } from '@/components/AsciiTabReader';
 import { GuitarProViewer } from '@/components/GuitarProViewer';
 import { useLibrary } from '@/context/LibraryContext';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
-import { fetchTabDetail } from '@/lib/api';
+import { fetchTabDetail, getLocalFixtureBinary } from '@/lib/api';
 import {
   darkPalette,
   getConsoleBadgeStyle,
@@ -34,7 +34,11 @@ export default function TabReaderScreen() {
   const { data, isLoading, error } = useQuery({
     queryKey: ['tab-detail', decodedId],
     queryFn: () => fetchTabDetail(decodedId),
-    enabled: Boolean(decodedId) && !offlineTab?.rawContent && !offlineTab?.fileUrl && !decodedId.startsWith('import:'),
+    enabled:
+      Boolean(decodedId) &&
+      !offlineTab?.rawContent &&
+      !offlineTab?.fileUrl &&
+      !decodedId.startsWith('import:'),
   });
 
   const tab = offlineTab ?? data?.tab ?? null;
@@ -42,6 +46,11 @@ export default function TabReaderScreen() {
   useEffect(() => {
     let active = true;
     if (tab && isGuitarProFormat(tab.format)) {
+      const embedded = getLocalFixtureBinary(tab.id);
+      if (embedded) {
+        setLocalBinary(embedded);
+        return;
+      }
       getOfflineBinary(tab.id).then((b64) => {
         if (active && b64) setLocalBinary(b64);
       });
