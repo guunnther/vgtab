@@ -58,11 +58,20 @@ export interface PlaybackMetadata {
   tuning: string[];
 }
 
+export interface BarStaffMapping {
+  staffIndex: number;
+  measureIndex: number;
+  /** Inclusive start column within the original measure */
+  startCol: number;
+  /** Exclusive end column within the original measure */
+  endCol: number;
+}
+
 export interface CompiledAsciiPlayback {
   alphaTex: string | null;
   measures: PlaybackMeasure[];
-  /** Maps alphaTex 0-based bar index -> { staffIndex, measureIndex } */
-  barToStaffMap: Array<{ staffIndex: number; measureIndex: number }>;
+  /** Maps alphaTex 0-based bar index -> { staffIndex, measureIndex, startCol, endCol } */
+  barToStaffMap: BarStaffMapping[];
   totalBars: number;
   detectedBpm: number;
   detectedCapo: number;
@@ -261,11 +270,16 @@ function parseMeasureColumns(
   return { events, width };
 }
 
-function splitLongBarlessMeasure(measure: string[], chunkCols = 16): string[][] {
+function splitLongBarlessMeasure(
+  measure: string[],
+  chunkCols = 16,
+): Array<{ rows: string[]; startCol: number; endCol: number }> {
   const width = Math.max(...measure.map((r) => r.length), 0);
-  if (width <= 32) return [measure];
+  if (width <= 32) {
+    return [{ rows: measure, startCol: 0, endCol: width }];
+  }
 
-  const chunks: string[][] = [];
+  const chunks: Array<{ rows: string[]; startCol: number; endCol: number }> = [];
   let cursor = 0;
   while (cursor < width) {
     let end = Math.min(width, cursor + chunkCols);
@@ -282,7 +296,11 @@ function splitLongBarlessMeasure(measure: string[], chunkCols = 16): string[][] 
     ) {
       end += 1;
     }
-    chunks.push(measure.map((row) => row.slice(cursor, end)));
+    chunks.push({
+      rows: measure.map((row) => row.slice(cursor, end)),
+      startCol: cursor,
+      endCol: end,
+    });
     cursor = end;
   }
   return chunks;
@@ -354,7 +372,7 @@ export function compileAsciiToAlphaTex(
   const program = options.program ?? GUITAR_VOICES[0].program;
 
   const playbackMeasures: PlaybackMeasure[] = [];
-  const barToStaffMap: Array<{ staffIndex: number; measureIndex: number }> = [];
+  const barToStaffMap: BarStaffMapping[] = [];
   const barStrings: string[] = [];
   let totalBeats = 0;
 
@@ -365,7 +383,7 @@ export function compileAsciiToAlphaTex(
     for (let mIdx = 0; mIdx < staff.measures.length; mIdx++) {
       const subMeasures = splitLongBarlessMeasure(staff.measures[mIdx], 16);
       for (const sub of subMeasures) {
-        const parsed = parseMeasureColumns(staff, sub, feel);
+        const parsed = parseMeasureColumns(staff, sub.rows, feel);
         if (parsed.events.length === 0) continue;
 
         playbackMeasures.push({
@@ -374,7 +392,12 @@ export function compileAsciiToAlphaTex(
           width: parsed.width,
           events: parsed.events,
         });
-        barToStaffMap.push({ staffIndex, measureIndex: mIdx });
+        barToStaffMap.push({
+          staffIndex,
+          measureIndex: mIdx,
+          startCol: sub.startCol,
+          endCol: sub.endCol,
+        });
 
         const tokens = parsed.events.map(formatEventToken).join(' ');
         barStrings.push(tokens);

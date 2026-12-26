@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { resolveApiAssetUrl } from '@/lib/api';
+import { useSmoothPlayback } from '@/lib/useSmoothPlayback';
 import type { GuitarProViewerProps } from './GuitarProViewer';
 
 let alphaTabScriptPromise: Promise<any> | null = null;
@@ -79,8 +80,13 @@ export function GuitarProViewer({
   const [looping, setLooping] = useState(false);
   const [metronome, setMetronome] = useState(false);
   const [countIn, setCountIn] = useState(false);
-  const [position, setPosition] = useState({ current: 0, end: 0 });
   const [scoreMeta, setScoreMeta] = useState<{ title?: string; tempo?: number } | null>(null);
+  const smoothPlayback = useSmoothPlayback(playing);
+  const updateSmoothRef = useRef(smoothPlayback.updateFromEngine);
+  updateSmoothRef.current = smoothPlayback.updateFromEngine;
+  const barStartsRef = useRef<number[]>([]);
+  const barDurationsRef = useRef<number[]>([]);
+  const totalTicksRef = useRef<number>(0);
 
   useEffect(() => {
     let disposed = false;
@@ -139,6 +145,22 @@ export function GuitarProViewer({
         });
         api.scoreLoaded.on((score: any) => {
           if (!disposed) setScoreMeta({ title: score.title, tempo: score.tempo });
+          const mbs: any[] = score?.masterBars ?? [];
+          barStartsRef.current = mbs.map((mb) => mb.start || 0);
+          barDurationsRef.current = mbs.map((mb) => {
+            try {
+              return mb.calculateDuration ? mb.calculateDuration() : 3840;
+            } catch {
+              return 3840;
+            }
+          });
+          if (mbs.length > 0) {
+            const last = mbs.length - 1;
+            totalTicksRef.current =
+              (barStartsRef.current[last] || 0) + (barDurationsRef.current[last] || 3840);
+          } else {
+            totalTicksRef.current = 0;
+          }
         });
         api.playerReady.on(() => {
           if (!disposed) setPlayerReady(true);
@@ -148,7 +170,40 @@ export function GuitarProViewer({
         });
         api.playerPositionChanged.on((e: any) => {
           if (!disposed) {
-            setPosition({ current: e.currentTime || 0, end: e.endTime || 0 });
+            const currentTime = e.currentTime || 0;
+            const endTime = e.endTime || 0;
+            const tick = e.currentTick || 0;
+            const endTick = e.endTick || totalTicksRef.current || 1;
+            const starts = barStartsRef.current;
+            let barIndex = -1;
+            let barProgress = 0;
+            let barDurationMs = 2000;
+            if (starts.length > 0) {
+              barIndex = 0;
+              for (let i = 0; i < starts.length; i++) {
+                if (starts[i] <= tick) barIndex = i;
+                else break;
+              }
+              const startTick = starts[barIndex] || 0;
+              const nextTick =
+                barIndex + 1 < starts.length
+                  ? starts[barIndex + 1]
+                  : Math.max(endTick, totalTicksRef.current, startTick + (barDurationsRef.current[barIndex] || 3840));
+              const spanTicks = Math.max(1, nextTick - startTick);
+              barProgress = Math.max(0, Math.min(1, (tick - startTick) / spanTicks));
+              if (endTime > 0 && endTick > 0) {
+                barDurationMs = Math.max(200, (spanTicks / endTick) * endTime);
+              }
+            }
+            updateSmoothRef.current({
+              currentTime,
+              endTime,
+              barIndex,
+              barProgress,
+              barDurationMs,
+              playbackSpeed: api.playbackSpeed || 1,
+              totalBars: starts.length,
+            });
           }
         });
         api.error.on((err: unknown) => {
@@ -223,7 +278,13 @@ export function GuitarProViewer({
 
   const handleStop = () => {
     apiRef.current?.stop();
+    smoothPlayback.reset();
   };
+
+  const songProgress =
+    smoothPlayback.smoothEndMs > 0
+      ? Math.max(0, Math.min(1, smoothPlayback.smoothTimeMs / smoothPlayback.smoothEndMs))
+      : 0;
 
   const handleToggleLoop = () => {
     const next = !looping;
@@ -259,7 +320,7 @@ export function GuitarProViewer({
             {playerReady ? ' • Audio Ready' : ' • Loading SoundFont…'}
           </Text>
           <Text style={[styles.timeText, { color: palette.textMuted }]}>
-            {formatMs(position.current)} / {formatMs(position.end)}
+            {formatMs(smoothPlayback.smoothTimeMs)} / {formatMs(smoothPlayback.smoothEndMs)}
           </Text>
         </View>
 
@@ -310,6 +371,50 @@ export function GuitarProViewer({
           },
         ]}
       >
+        <View
+          pointerEvents="none"
+          style={[styles.edgeProgressTrack, { backgroundColor: palette.border }]}
+        >
+          <View
+            style={[
+              styles.edgeProgressFill,
+              {
+                width: `${Math.round(songProgress * 1000) / 10}%`,
+                backgroundColor: palette.accentAlt,
+              },
+            ]}
+          />
+        </View>
+
+        <View style={styles.progressRow}>
+          <Text style={[styles.progressTime, { color: palette.textMuted }]}>
+            {formatMs(smoothPlayback.smoothTimeMs)}
+          </Text>
+          <Slider
+            style={styles.slider}
+            minimumValue={0}
+            maximumValue={Math.max(1000, smoothPlayback.smoothEndMs)}
+            value={Math.min(
+              smoothPlayback.smoothTimeMs,
+              Math.max(1000, smoothPlayback.smoothEndMs),
+            )}
+            disabled={!playerReady}
+            onSlidingStart={(v) => smoothPlayback.previewSeekMs(v)}
+            onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
+            onSlidingComplete={(v) => {
+              if (apiRef.current) apiRef.current.timePosition = Math.max(0, v);
+              smoothPlayback.finishSeek();
+            }}
+            minimumTrackTintColor={palette.accentAlt}
+            maximumTrackTintColor={palette.border}
+            thumbTintColor={palette.accentAlt}
+            accessibilityLabel="Guitar Pro playback progress"
+          />
+          <Text style={[styles.progressTime, { color: palette.textMuted, textAlign: 'right' }]}>
+            {formatMs(smoothPlayback.smoothEndMs)}
+          </Text>
+        </View>
+
         <View style={styles.row}>
           <Pressable
             onPress={handleTogglePlay}
@@ -474,7 +579,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 8,
     gap: 4,
+    position: 'relative',
   },
+  edgeProgressTrack: {
+    position: 'absolute',
+    top: -1,
+    left: 0,
+    right: 0,
+    height: 3,
+  },
+  edgeProgressFill: {
+    height: '100%',
+  },
+  progressRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  progressTime: { fontSize: 10, fontWeight: '700', minWidth: 30 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   playBtn: {
     flexDirection: 'row',

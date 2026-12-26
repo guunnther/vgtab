@@ -33,6 +33,7 @@ export const HiddenSynthBridge = forwardRef<
     onPlayingChange,
     onBarChange,
     onPositionChange,
+    onCursorChange,
     onError,
   },
   ref,
@@ -55,6 +56,7 @@ export const HiddenSynthBridge = forwardRef<
   useImperativeHandle(ref, () => ({
     playPause: () => send({ type: 'playPause' }),
     stop: () => send({ type: 'stop' }),
+    seekTime: (ms: number) => send({ type: 'seekTime', payload: Math.max(0, ms) }),
     setLoop: (v: boolean) => send({ type: 'setLoop', payload: v }),
     setMetronome: (v: boolean) => send({ type: 'setMetronome', payload: v }),
     setCountIn: (v: boolean) => send({ type: 'setCountIn', payload: v }),
@@ -88,6 +90,10 @@ export const HiddenSynthBridge = forwardRef<
           type: string;
           playing?: boolean;
           barIndex?: number;
+          barProgress?: number;
+          barDurationMs?: number;
+          playbackSpeed?: number;
+          totalBars?: number;
           currentTime?: number;
           endTime?: number;
           message?: string;
@@ -98,6 +104,15 @@ export const HiddenSynthBridge = forwardRef<
         else if (msg.type === 'barChanged') onBarChange?.(msg.barIndex ?? -1);
         else if (msg.type === 'position') {
           onPositionChange?.(msg.currentTime ?? 0, msg.endTime ?? 0);
+          onCursorChange?.({
+            currentTime: msg.currentTime ?? 0,
+            endTime: msg.endTime ?? 0,
+            barIndex: msg.barIndex ?? -1,
+            barProgress: msg.barProgress ?? 0,
+            barDurationMs: msg.barDurationMs ?? 2000,
+            playbackSpeed: msg.playbackSpeed ?? 1,
+            totalBars: msg.totalBars ?? 0,
+          });
         } else if (msg.type === 'error') {
           onError?.(msg.message ?? 'Synth error');
         }
@@ -105,7 +120,7 @@ export const HiddenSynthBridge = forwardRef<
         // Ignore malformed messages
       }
     },
-    [onPlayerReady, onPlayingChange, onBarChange, onPositionChange, onError],
+    [onPlayerReady, onPlayingChange, onBarChange, onPositionChange, onCursorChange, onError],
   );
 
   if (!alphaTex) return null;

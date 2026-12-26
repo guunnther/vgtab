@@ -20,10 +20,12 @@ import {
   compileAsciiToAlphaTex,
   formatStaffBlock,
   parseAsciiTab,
-  reflowStaff,
+  reflowStaffWithRanges,
   type PlaybackFeel,
+  type ReflowChunkMeasureRange,
 } from '@vgtab/shared';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
+import { useSmoothPlayback } from '@/lib/useSmoothPlayback';
 import { monoFontFamily } from '@/theme/tokens';
 import {
   HiddenSynthBridge,
@@ -87,9 +89,10 @@ export function AsciiTabReader({
   const [looping, setLooping] = useState(false);
   const [metronome, setMetronome] = useState(false);
   const [countIn, setCountIn] = useState(false);
-  const [activeBarIndex, setActiveBarIndex] = useState(-1);
-  const [audioPosition, setAudioPosition] = useState({ current: 0, end: 0 });
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [chunkWidths, setChunkWidths] = useState<Record<string, number>>({});
+  const smoothPlayback = useSmoothPlayback(isPlayingAudio);
+  const activeBarIndex = smoothPlayback.barIndex;
 
   const selectedVoice =
     GUITAR_VOICES.find((v) => v.id === voiceId) ?? GUITAR_VOICES[0];
@@ -117,12 +120,8 @@ export function AsciiTabReader({
     synthRef.current?.setSpeed(bpm / base);
   }, [bpm, compiled.detectedBpm, playerReady]);
 
-  const activeStaffIndex =
-    activeBarIndex >= 0 && activeBarIndex < compiled.barToStaffMap.length
-      ? compiled.barToStaffMap[activeBarIndex].staffIndex
-      : -1;
-
-  const staffYOffsetsRef = useRef<Record<number, number>>({});
+  const chunkYOffsetsRef = useRef<Record<string, number>>({});
+  const lastScrolledChunkRef = useRef<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const scrollOffsetRef = useRef(0);
   const maxScrollRef = useRef(0);
@@ -135,16 +134,6 @@ export function AsciiTabReader({
   useEffect(() => {
     speedRef.current = autoScrollSpeed;
   }, [autoScrollSpeed]);
-
-  // Auto-scroll smoothly to keep the currently playing staff in view
-  useEffect(() => {
-    if (!isPlayingAudio || activeStaffIndex < 0) return;
-    const targetY = staffYOffsetsRef.current[activeStaffIndex];
-    if (typeof targetY === 'number') {
-      const desiredY = Math.max(0, targetY - 64);
-      scrollRef.current?.scrollTo({ y: desiredY, animated: true });
-    }
-  }, [isPlayingAudio, activeStaffIndex]);
 
   // Keep-screen-awake effect (safely guarded on web)
   useEffect(() => {
@@ -231,6 +220,9 @@ export function AsciiTabReader({
           text: string;
           blockIndex: number;
           isFirstChunk: boolean;
+          prefixWidth: number;
+          totalCols: number;
+          ranges: ReflowChunkMeasureRange[];
         };
     const out: RenderedItem[] = [];
     parsedBlocks.forEach((block, idx) => {
@@ -238,19 +230,110 @@ export function AsciiTabReader({
         out.push({ key: `text-${idx}`, type: 'text', lines: block.lines, blockIndex: idx });
         return;
       }
-      const chunks = reflowStaff(block, maxCharsPerLine);
+      const chunks = reflowStaffWithRanges(block, maxCharsPerLine);
       chunks.forEach((chunk, chunkIdx) => {
         out.push({
           key: `staff-${idx}-${chunkIdx}`,
           type: 'staff',
-          text: formatStaffBlock(chunk),
+          text: formatStaffBlock(chunk.staff),
           blockIndex: idx,
           isFirstChunk: chunkIdx === 0,
+          prefixWidth: chunk.prefixWidth,
+          totalCols: chunk.totalCols,
+          ranges: chunk.ranges,
         });
       });
     });
     return out;
   }, [parsedBlocks, maxCharsPerLine]);
+
+  // Resolve exact active chunk, measure range, and sliding horizontal playhead column
+  const activeCursor = useMemo(() => {
+    if (
+      activeBarIndex < 0 ||
+      activeBarIndex >= compiled.barToStaffMap.length ||
+      (!isPlayingAudio && smoothPlayback.smoothTimeMs <= 0)
+    ) {
+      return null;
+    }
+
+    const mapping = compiled.barToStaffMap[activeBarIndex];
+    const barSpan = Math.max(1, mapping.endCol - mapping.startCol);
+    const origCol = mapping.startCol + smoothPlayback.smoothBarProgress * barSpan;
+
+    for (const item of renderedBlocks) {
+      if (item.type !== 'staff' || item.blockIndex !== mapping.staffIndex) continue;
+      for (const range of item.ranges) {
+        if (range.measureIndex !== mapping.measureIndex) continue;
+        const isLastColInMeasure = origCol >= range.origEndCol && origCol <= mapping.endCol;
+        if (
+          (origCol >= range.origStartCol && origCol < range.origEndCol) ||
+          (isLastColInMeasure && origCol === range.origEndCol)
+        ) {
+          const rangeSpan = Math.max(1, range.origEndCol - range.origStartCol);
+          const localRatio = Math.max(0, Math.min(1, (origCol - range.origStartCol) / rangeSpan));
+          const textCol = range.textStartCol + localRatio * (range.textEndCol - range.textStartCol);
+          return {
+            chunkKey: item.key,
+            totalCols: Math.max(1, item.totalCols),
+            rangeStartFraction: range.textStartCol / Math.max(1, item.totalCols),
+            cursorFraction: textCol / Math.max(1, item.totalCols),
+            measureProgress: localRatio,
+          };
+        }
+      }
+    }
+
+    // Fallback: highlight the first chunk belonging to the active staff
+    const fallback = renderedBlocks.find(
+      (item) => item.type === 'staff' && item.blockIndex === mapping.staffIndex,
+    );
+    if (fallback && fallback.type === 'staff') {
+      const startFrac = fallback.prefixWidth / Math.max(1, fallback.totalCols);
+      return {
+        chunkKey: fallback.key,
+        totalCols: Math.max(1, fallback.totalCols),
+        rangeStartFraction: startFrac,
+        cursorFraction: startFrac + smoothPlayback.smoothBarProgress * (1 - startFrac),
+        measureProgress: smoothPlayback.smoothBarProgress,
+      };
+    }
+
+    return null;
+  }, [
+    activeBarIndex,
+    compiled.barToStaffMap,
+    isPlayingAudio,
+    renderedBlocks,
+    smoothPlayback.smoothBarProgress,
+    smoothPlayback.smoothTimeMs,
+  ]);
+
+  const activeChunkKey = activeCursor?.chunkKey ?? null;
+
+  // Auto-scroll smoothly whenever playback enters a new reflowed chunk
+  useEffect(() => {
+    if (!isPlayingAudio || !activeChunkKey) {
+      if (!isPlayingAudio) lastScrolledChunkRef.current = null;
+      return;
+    }
+    if (lastScrolledChunkRef.current === activeChunkKey) return;
+    const targetY = chunkYOffsetsRef.current[activeChunkKey];
+    if (typeof targetY === 'number') {
+      lastScrolledChunkRef.current = activeChunkKey;
+      const desiredY = Math.max(0, targetY - 72);
+      scrollRef.current?.scrollTo({ y: desiredY, animated: true });
+    }
+  }, [isPlayingAudio, activeChunkKey]);
+
+  const displayEndMs =
+    smoothPlayback.smoothEndMs > 0
+      ? smoothPlayback.smoothEndMs
+      : compiled.estimatedDurationSec * 1000;
+  const songProgress =
+    displayEndMs > 0
+      ? Math.max(0, Math.min(1, smoothPlayback.smoothTimeMs / displayEndMs))
+      : 0;
 
   const lineHeight = Math.round(fontSize * 1.42);
   const hasAudio = Boolean(compiled.alphaTex);
@@ -277,8 +360,7 @@ export function AsciiTabReader({
           countIn={countIn}
           onPlayerReady={setPlayerReady}
           onPlayingChange={setIsPlayingAudio}
-          onBarChange={setActiveBarIndex}
-          onPositionChange={(current, end) => setAudioPosition({ current, end })}
+          onCursorChange={smoothPlayback.updateFromEngine}
           onError={(msg) => setAudioError(msg)}
         />
       ) : null}
@@ -348,46 +430,103 @@ export function AsciiTabReader({
               );
             }
 
-            const isHighlighted = item.blockIndex === activeStaffIndex && isPlayingAudio;
+            const isActiveChunk = activeCursor?.chunkKey === item.key;
+            const innerW = chunkWidths[item.key] ?? 0;
+            const sweepStartPx =
+              isActiveChunk && innerW > 0 ? activeCursor.rangeStartFraction * innerW : 0;
+            const cursorPx =
+              isActiveChunk && innerW > 0 ? activeCursor.cursorFraction * innerW : 0;
+
             return (
               <View
                 key={item.key}
-                onLayout={
-                  item.isFirstChunk
-                    ? (ev) => {
-                        staffYOffsetsRef.current[item.blockIndex] =
-                          ev.nativeEvent.layout.y;
-                      }
-                    : undefined
-                }
+                onLayout={(ev) => {
+                  chunkYOffsetsRef.current[item.key] = ev.nativeEvent.layout.y;
+                }}
                 style={[
                   styles.staffCard,
                   {
-                    backgroundColor: isHighlighted
-                      ? palette.accentSoft
-                      : palette.tabStaffBg,
-                    borderColor: isHighlighted ? palette.accent : palette.border,
-                    borderLeftColor: isHighlighted
+                    backgroundColor: palette.tabStaffBg,
+                    borderColor: isActiveChunk ? palette.accent : palette.border,
+                    borderLeftColor: isActiveChunk
                       ? palette.accentAlt
                       : palette.tabStaffBorder,
                   },
                 ]}
               >
-                <Text
-                  selectable
-                  style={[
-                    styles.staffText,
-                    {
-                      color: palette.tabText,
-                      fontSize,
-                      lineHeight,
-                      fontFamily: monoFontFamily,
-                    },
-                  ]}
-                  testID="ascii-staff-chunk"
+                {isActiveChunk ? (
+                  <View
+                    pointerEvents="none"
+                    style={[
+                      styles.chunkTopProgressTrack,
+                      { backgroundColor: palette.border },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.chunkTopProgressFill,
+                        {
+                          width: `${Math.round(activeCursor.measureProgress * 1000) / 10}%`,
+                          backgroundColor: palette.accentAlt,
+                        },
+                      ]}
+                    />
+                  </View>
+                ) : null}
+
+                <View
+                  style={styles.staffInner}
+                  onLayout={(ev) => {
+                    const w = ev.nativeEvent.layout.width;
+                    if (w > 0 && Math.abs((chunkWidths[item.key] ?? 0) - w) > 0.5) {
+                      setChunkWidths((prev) => ({ ...prev, [item.key]: w }));
+                    }
+                  }}
                 >
-                  {item.text}
-                </Text>
+                  {isActiveChunk && innerW > 0 ? (
+                    <>
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          styles.playheadSweep,
+                          {
+                            left: sweepStartPx,
+                            width: Math.max(0, cursorPx - sweepStartPx),
+                            backgroundColor: isDarkMode
+                              ? 'rgba(74, 222, 128, 0.14)'
+                              : 'rgba(2, 132, 199, 0.12)',
+                          },
+                        ]}
+                      />
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          styles.playheadLine,
+                          {
+                            left: Math.max(0, cursorPx - 1),
+                            backgroundColor: palette.accentAlt,
+                            shadowColor: palette.accentAlt,
+                          },
+                        ]}
+                      />
+                    </>
+                  ) : null}
+                  <Text
+                    selectable
+                    style={[
+                      styles.staffText,
+                      {
+                        color: palette.tabText,
+                        fontSize,
+                        lineHeight,
+                        fontFamily: monoFontFamily,
+                      },
+                    ]}
+                    testID="ascii-staff-chunk"
+                  >
+                    {item.text}
+                  </Text>
+                </View>
               </View>
             );
           })}
@@ -407,6 +546,24 @@ export function AsciiTabReader({
           },
         ]}
       >
+        {/* Always-visible smooth sliding song progress bar along the top edge of toolbar */}
+        {hasAudio && (isPlayingAudio || smoothPlayback.smoothTimeMs > 0 || audioDrawerOpen) ? (
+          <View
+            pointerEvents="none"
+            style={[styles.edgeProgressTrack, { backgroundColor: palette.border }]}
+          >
+            <View
+              style={[
+                styles.edgeProgressFill,
+                {
+                  width: `${Math.round(songProgress * 1000) / 10}%`,
+                  backgroundColor: palette.accentAlt,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
+
         {audioDrawerOpen && hasAudio ? (
           <View
             style={[
@@ -426,12 +583,34 @@ export function AsciiTabReader({
                   ? `Bar ${activeBarIndex + 1}/${compiled.totalBars}`
                   : `${compiled.totalBars} bars`}
                 {' • '}
-                {formatMs(audioPosition.current)} /{' '}
-                {formatMs(
-                  audioPosition.end > 0
-                    ? audioPosition.end
-                    : compiled.estimatedDurationSec * 1000,
-                )}
+                {formatMs(smoothPlayback.smoothTimeMs)} / {formatMs(displayEndMs)}
+              </Text>
+            </View>
+
+            {/* Scrubbable song progress slider */}
+            <View style={styles.scrubRow}>
+              <Text style={[styles.scrubTime, { color: palette.textMuted }]}>
+                {formatMs(smoothPlayback.smoothTimeMs)}
+              </Text>
+              <Slider
+                style={styles.slider}
+                minimumValue={0}
+                maximumValue={Math.max(1000, displayEndMs)}
+                value={Math.min(smoothPlayback.smoothTimeMs, Math.max(1000, displayEndMs))}
+                disabled={!playerReady}
+                onSlidingStart={(val) => smoothPlayback.previewSeekMs(val)}
+                onValueChange={(val) => smoothPlayback.previewSeekMs(val)}
+                onSlidingComplete={(val) => {
+                  synthRef.current?.seekTime(val);
+                  smoothPlayback.finishSeek();
+                }}
+                minimumTrackTintColor={palette.accentAlt}
+                maximumTrackTintColor={palette.border}
+                thumbTintColor={palette.accentAlt}
+                accessibilityLabel="Song playback progress"
+              />
+              <Text style={[styles.scrubTime, { color: palette.textMuted, textAlign: 'right' }]}>
+                {formatMs(displayEndMs)}
               </Text>
             </View>
 
@@ -514,7 +693,10 @@ export function AsciiTabReader({
 
               <View style={styles.feelGroup}>
                 <Pressable
-                  onPress={() => synthRef.current?.stop()}
+                  onPress={() => {
+                    synthRef.current?.stop();
+                    smoothPlayback.reset();
+                  }}
                   style={[styles.miniChip, { borderColor: palette.border }]}
                   accessibilityLabel="Stop audio"
                 >
@@ -814,6 +996,38 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     width: '100%',
     overflow: 'hidden',
+    position: 'relative',
+  },
+  chunkTopProgressTrack: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 2,
+  },
+  chunkTopProgressFill: {
+    height: '100%',
+  },
+  staffInner: {
+    alignSelf: 'flex-start',
+    position: 'relative',
+  },
+  playheadSweep: {
+    position: 'absolute',
+    top: -4,
+    bottom: -4,
+    borderRadius: 2,
+  },
+  playheadLine: {
+    position: 'absolute',
+    top: -5,
+    bottom: -5,
+    width: 2.5,
+    borderRadius: 2,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 4,
+    elevation: 4,
   },
   staffText: { includeFontPadding: false },
   bottomSpacer: { height: 140 },
@@ -822,6 +1036,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingTop: 8,
     gap: 6,
+    position: 'relative',
+  },
+  edgeProgressTrack: {
+    position: 'absolute',
+    top: -1,
+    left: 0,
+    right: 0,
+    height: 3,
+    zIndex: 5,
+  },
+  edgeProgressFill: {
+    height: '100%',
+  },
+  scrubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  scrubTime: {
+    fontSize: 10,
+    fontWeight: '700',
+    minWidth: 30,
   },
   audioDrawer: {
     borderWidth: 1,

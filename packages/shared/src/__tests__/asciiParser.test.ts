@@ -4,6 +4,7 @@ import {
   formatStaffBlock,
   parseAsciiTab,
   reflowStaff,
+  reflowStaffWithRanges,
 } from '../asciiParser';
 import type { StaffBlock } from '../types';
 
@@ -193,5 +194,49 @@ describe('parseAsciiTab', () => {
     const largerFont = calculateMaxCharsPerLine(390, 18);
     expect(smallerFont).toBeGreaterThan(mobile390);
     expect(largerFont).toBeLessThan(mobile390);
+  });
+
+  it('reflowStaffWithRanges maps measure slices accurately onto formatted lines', () => {
+    const raw = [
+      'e|---0-2-3---|---5-3-2-0---|---7-5-3-2---|',
+      'B|---1-3-5---|---5-3-1-0---|---8-6-5-3---|',
+      'G|---0-2-4---|---5-4-2-0---|---7-5-4-2---|',
+      'D|---2-4-5---|---5-5-3-2---|---9-7-5-4---|',
+      'A|-3---------|-0-----------|-0-----------|',
+      'E|-----------|-------------|-------------|',
+    ].join('\n');
+
+    const [staff] = parseAsciiTab(raw) as StaffBlock[];
+    const chunks = reflowStaffWithRanges(staff, 30);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+
+    for (const chunk of chunks) {
+      const topLine = formatStaffBlock(chunk.staff).split('\n')[0];
+      expect(topLine.length).toBe(chunk.totalCols);
+      for (const r of chunk.ranges) {
+        const expected = staff.measures[r.measureIndex][0].slice(r.origStartCol, r.origEndCol);
+        const actual = topLine.slice(r.textStartCol, r.textEndCol);
+        expect(actual).toBe(expected);
+      }
+    }
+
+    // Wide barless measure should produce contiguous origStartCol..origEndCol ranges
+    const wideRaw = [
+      'e|---0---2---3---5---7---8---10---12---10---8---7---5',
+      'B|---1---3---5---6---8---10--12---13---12---10--8---6',
+      'G|---0---2---4---5---7---9---11---12---11---9---7---5',
+      'D|---------------------------------------------------',
+      'A|-3-------3-------5-------5-------7-------7-------5-',
+      'E|---------------------------------------------------',
+    ].join('\n');
+    const [wideStaff] = parseAsciiTab(wideRaw) as StaffBlock[];
+    const wideChunks = reflowStaffWithRanges(wideStaff, 26);
+    expect(wideChunks.length).toBeGreaterThanOrEqual(2);
+    const flatRanges = wideChunks.flatMap((c) => c.ranges);
+    expect(flatRanges[0].origStartCol).toBe(0);
+    for (let i = 1; i < flatRanges.length; i++) {
+      expect(flatRanges[i].origStartCol).toBe(flatRanges[i - 1].origEndCol);
+    }
+    expect(flatRanges[flatRanges.length - 1].origEndCol).toBe(wideStaff.measures[0][0].length);
   });
 });

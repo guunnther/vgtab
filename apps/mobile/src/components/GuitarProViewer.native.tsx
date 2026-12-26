@@ -7,6 +7,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { buildAlphaTabHtml } from '@/lib/alphatabHtml';
 import { resolveApiAssetUrl } from '@/lib/api';
+import { useSmoothPlayback } from '@/lib/useSmoothPlayback';
 import type { GuitarProViewerProps } from './GuitarProViewer';
 
 function formatMs(ms: number): string {
@@ -38,8 +39,8 @@ export function GuitarProViewer({
   const [looping, setLooping] = useState(false);
   const [metronome, setMetronome] = useState(false);
   const [countIn, setCountIn] = useState(false);
-  const [position, setPosition] = useState({ current: 0, end: 0 });
   const [error, setError] = useState<string | null>(null);
+  const smoothPlayback = useSmoothPlayback(playing);
 
   const inlineHtml = useMemo(() => buildAlphaTabHtml(isDarkMode, { headless: false }), []);
 
@@ -76,6 +77,11 @@ export function GuitarProViewer({
       const msg = JSON.parse(event.nativeEvent.data) as {
         type: string;
         playing?: boolean;
+        barIndex?: number;
+        barProgress?: number;
+        barDurationMs?: number;
+        playbackSpeed?: number;
+        totalBars?: number;
         currentTime?: number;
         endTime?: number;
         message?: string;
@@ -85,7 +91,15 @@ export function GuitarProViewer({
       else if (msg.type === 'playerReady') setPlayerReady(true);
       else if (msg.type === 'playerState') setPlaying(Boolean(msg.playing));
       else if (msg.type === 'position') {
-        setPosition({ current: msg.currentTime ?? 0, end: msg.endTime ?? 0 });
+        smoothPlayback.updateFromEngine({
+          currentTime: msg.currentTime ?? 0,
+          endTime: msg.endTime ?? 0,
+          barIndex: msg.barIndex ?? -1,
+          barProgress: msg.barProgress ?? 0,
+          barDurationMs: msg.barDurationMs ?? 2000,
+          playbackSpeed: msg.playbackSpeed ?? 1,
+          totalBars: msg.totalBars ?? 0,
+        });
       } else if (msg.type === 'error') {
         setLoadingScore(false);
         setError(msg.message ?? 'Failed to render Guitar Pro file.');
@@ -93,7 +107,12 @@ export function GuitarProViewer({
     } catch {
       // Ignore malformed messages
     }
-  }, []);
+  }, [smoothPlayback.updateFromEngine]);
+
+  const songProgress =
+    smoothPlayback.smoothEndMs > 0
+      ? Math.max(0, Math.min(1, smoothPlayback.smoothTimeMs / smoothPlayback.smoothEndMs))
+      : 0;
 
   return (
     <View style={[styles.container, { backgroundColor: palette.bg }]}>
@@ -143,6 +162,50 @@ export function GuitarProViewer({
           },
         ]}
       >
+        <View
+          pointerEvents="none"
+          style={[styles.edgeProgressTrack, { backgroundColor: palette.border }]}
+        >
+          <View
+            style={[
+              styles.edgeProgressFill,
+              {
+                width: `${Math.round(songProgress * 1000) / 10}%`,
+                backgroundColor: palette.accentAlt,
+              },
+            ]}
+          />
+        </View>
+
+        <View style={styles.progressRow}>
+          <Text style={[styles.progressTime, { color: palette.textMuted }]}>
+            {formatMs(smoothPlayback.smoothTimeMs)}
+          </Text>
+          <Slider
+            style={styles.slider}
+            minimumValue={0}
+            maximumValue={Math.max(1000, smoothPlayback.smoothEndMs)}
+            value={Math.min(
+              smoothPlayback.smoothTimeMs,
+              Math.max(1000, smoothPlayback.smoothEndMs),
+            )}
+            disabled={!playerReady}
+            onSlidingStart={(v) => smoothPlayback.previewSeekMs(v)}
+            onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
+            onSlidingComplete={(v) => {
+              sendToWebView({ type: 'seekTime', payload: v });
+              smoothPlayback.finishSeek();
+            }}
+            minimumTrackTintColor={palette.accentAlt}
+            maximumTrackTintColor={palette.border}
+            thumbTintColor={palette.accentAlt}
+            accessibilityLabel="Guitar Pro playback progress"
+          />
+          <Text style={[styles.progressTime, { color: palette.textMuted, textAlign: 'right' }]}>
+            {formatMs(smoothPlayback.smoothEndMs)}
+          </Text>
+        </View>
+
         <View style={styles.row}>
           <Pressable
             onPress={() => sendToWebView({ type: 'playPause' })}
@@ -167,7 +230,10 @@ export function GuitarProViewer({
           </Pressable>
 
           <Pressable
-            onPress={() => sendToWebView({ type: 'stop' })}
+            onPress={() => {
+              sendToWebView({ type: 'stop' });
+              smoothPlayback.reset();
+            }}
             disabled={!playerReady}
             style={[styles.iconBtn, { borderColor: palette.border, opacity: playerReady ? 1 : 0.5 }]}
           >
@@ -243,7 +309,9 @@ export function GuitarProViewer({
 
         <View style={styles.tempoRow}>
           <Text style={[styles.tempoLabel, { color: palette.textMuted }]}>
-            {formatMs(position.current)}/{formatMs(position.end)}
+            {smoothPlayback.totalBars > 0 && smoothPlayback.barIndex >= 0
+              ? `Bar ${smoothPlayback.barIndex + 1}/${smoothPlayback.totalBars}`
+              : 'Tempo'}
           </Text>
           <Slider
             style={styles.slider}
@@ -285,7 +353,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 8,
     gap: 4,
+    position: 'relative',
   },
+  edgeProgressTrack: {
+    position: 'absolute',
+    top: -1,
+    left: 0,
+    right: 0,
+    height: 3,
+  },
+  edgeProgressFill: {
+    height: '100%',
+  },
+  progressRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  progressTime: { fontSize: 10, fontWeight: '700', minWidth: 30 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   playBtn: {
     flexDirection: 'row',

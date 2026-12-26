@@ -1,6 +1,17 @@
+export interface SynthCursorState {
+  currentTime: number;
+  endTime: number;
+  barIndex: number;
+  barProgress: number;
+  barDurationMs: number;
+  playbackSpeed: number;
+  totalBars: number;
+}
+
 export interface HiddenSynthBridgeHandle {
   playPause: () => void;
   stop: () => void;
+  seekTime: (ms: number) => void;
   setLoop: (loop: boolean) => void;
   setMetronome: (on: boolean) => void;
   setCountIn: (on: boolean) => void;
@@ -16,6 +27,7 @@ export interface HiddenSynthBridgeProps {
   onPlayingChange?: (playing: boolean) => void;
   onBarChange?: (barIndex: number) => void;
   onPositionChange?: (currentMs: number, endMs: number) => void;
+  onCursorChange?: (cursor: SynthCursorState) => void;
   onError?: (message: string) => void;
 }
 

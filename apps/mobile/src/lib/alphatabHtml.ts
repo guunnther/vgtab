@@ -62,6 +62,10 @@ export function buildAlphaTabHtml(
       var output = null;
       var synth = null;
       var barStarts = [];
+      var barDurations = [];
+      var totalScoreTicks = 0;
+      var lastEndTime = 0;
+      var lastEndTick = 0;
       var lastBarIndex = -1;
       var lastPosEmit = 0;
       var playerReadySent = false;
@@ -128,12 +132,70 @@ export function buildAlphaTabHtml(
         xhr.send();
       }
 
+      function getBarMetrics(tick, endTick, endTime) {
+        if (!barStarts.length) {
+          return { barIndex: -1, barProgress: 0, barDurationMs: 2000 };
+        }
+        var idx = findBarIndex(tick);
+        if (idx < 0) return { barIndex: -1, barProgress: 0, barDurationMs: 2000 };
+        var startTick = barStarts[idx] || 0;
+        var nextTick =
+          idx + 1 < barStarts.length
+            ? barStarts[idx + 1]
+            : Math.max(endTick || 0, totalScoreTicks || 0, startTick + (barDurations[idx] || 3840));
+        var spanTicks = Math.max(1, nextTick - startTick);
+        var progress = (tick - startTick) / spanTicks;
+        if (progress < 0) progress = 0;
+        else if (progress > 1) progress = 1;
+        var denomTicks = Math.max(1, endTick || totalScoreTicks || 1);
+        var durMs = endTime > 0 ? (spanTicks / denomTicks) * endTime : 2000;
+        return {
+          barIndex: idx,
+          barProgress: progress,
+          barDurationMs: Math.max(200, durMs),
+        };
+      }
+
+      function emitPosition(currentTime, endTime, currentTick, endTick, force) {
+        var now = Date.now();
+        if (!force && now - lastPosEmit < 50) return;
+        lastPosEmit = now;
+        if (endTime > 0) lastEndTime = endTime;
+        if (endTick > 0) lastEndTick = endTick;
+        var resolvedEndTime = endTime > 0 ? endTime : lastEndTime;
+        var resolvedEndTick = endTick > 0 ? endTick : lastEndTick || totalScoreTicks;
+        var metrics = getBarMetrics(currentTick || 0, resolvedEndTick || 0, resolvedEndTime || 0);
+        post({
+          type: 'position',
+          currentTime: currentTime || 0,
+          endTime: resolvedEndTime || 0,
+          barIndex: metrics.barIndex,
+          barProgress: metrics.barProgress,
+          barDurationMs: metrics.barDurationMs,
+          playbackSpeed: synth ? synth.playbackSpeed || 1 : 1,
+          totalBars: barStarts.length,
+        });
+        if (metrics.barIndex >= 0 && metrics.barIndex !== lastBarIndex) {
+          lastBarIndex = metrics.barIndex;
+          post({ type: 'barChanged', barIndex: metrics.barIndex });
+        }
+      }
+
       function loadScoreIntoSynth(score) {
         try {
           midiLoaded = false;
           playerReadySent = false;
           lastBarIndex = -1;
-          barStarts = (score.masterBars || []).map(function (mb) { return mb.start || 0; });
+          var mbs = score.masterBars || [];
+          barStarts = mbs.map(function (mb) { return mb.start || 0; });
+          barDurations = mbs.map(function (mb) {
+            try { return mb.calculateDuration ? mb.calculateDuration() : 3840; } catch (e) { return 3840; }
+          });
+          totalScoreTicks = 0;
+          if (mbs.length > 0) {
+            var lastIdx = mbs.length - 1;
+            totalScoreTicks = (barStarts[lastIdx] || 0) + (barDurations[lastIdx] || 3840);
+          }
 
           var midiFile = new alphaTab.midi.MidiFile();
           var handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile);
@@ -211,20 +273,7 @@ export function buildAlphaTabHtml(
             post({ type: 'playerState', playing: e.state === 1 });
           });
           synth.positionChanged.on(function (e) {
-            var now = Date.now();
-            if (now - lastPosEmit > 160) {
-              lastPosEmit = now;
-              post({
-                type: 'position',
-                currentTime: e.currentTime || 0,
-                endTime: e.endTime || 0,
-              });
-            }
-            var barIdx = findBarIndex(e.currentTick || 0);
-            if (barIdx >= 0 && barIdx !== lastBarIndex) {
-              lastBarIndex = barIdx;
-              post({ type: 'barChanged', barIndex: barIdx });
-            }
+            emitPosition(e.currentTime || 0, e.endTime || 0, e.currentTick || 0, e.endTick || 0, false);
           });
 
           api.renderStarted.on(function () {
@@ -282,8 +331,18 @@ export function buildAlphaTabHtml(
             if (synth) synth.stop();
             lastBarIndex = -1;
             post({ type: 'barChanged', barIndex: -1 });
+            emitPosition(0, lastEndTime, 0, lastEndTick || totalScoreTicks, true);
+          } else if (msg.type === 'seekTime') {
+            if (synth) {
+              var targetMs = Math.max(0, Number(msg.payload) || 0);
+              synth.timePosition = targetMs;
+              lastBarIndex = -1;
+            }
           } else if (msg.type === 'setSpeed') {
-            if (synth) synth.playbackSpeed = Number(msg.payload) || 1;
+            if (synth) {
+              synth.playbackSpeed = Number(msg.payload) || 1;
+              emitPosition(synth.timePosition || 0, lastEndTime, synth.tickPosition || 0, lastEndTick || totalScoreTicks, true);
+            }
           } else if (msg.type === 'setLoop') {
             if (synth) synth.isLooping = Boolean(msg.payload);
           } else if (msg.type === 'setMetronome') {

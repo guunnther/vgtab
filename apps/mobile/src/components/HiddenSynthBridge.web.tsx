@@ -26,6 +26,7 @@ export const HiddenSynthBridge = forwardRef<
     onPlayingChange,
     onBarChange,
     onPositionChange,
+    onCursorChange,
     onError,
   },
   ref,
@@ -33,6 +34,10 @@ export const HiddenSynthBridge = forwardRef<
   const hostRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<any>(null);
   const latestTexRef = useRef<string | null>(alphaTex);
+  const barStartsRef = useRef<number[]>([]);
+  const barDurationsRef = useRef<number[]>([]);
+  const totalTicksRef = useRef<number>(0);
+  const lastEndTimeRef = useRef<number>(0);
 
   latestTexRef.current = alphaTex;
 
@@ -41,6 +46,20 @@ export const HiddenSynthBridge = forwardRef<
     stop: () => {
       apiRef.current?.stop();
       onBarChange?.(-1);
+      onCursorChange?.({
+        currentTime: 0,
+        endTime: lastEndTimeRef.current,
+        barIndex: -1,
+        barProgress: 0,
+        barDurationMs: 2000,
+        playbackSpeed: apiRef.current?.playbackSpeed ?? 1,
+        totalBars: barStartsRef.current.length,
+      });
+    },
+    seekTime: (ms: number) => {
+      if (apiRef.current) {
+        apiRef.current.timePosition = Math.max(0, ms);
+      }
     },
     setLoop: (v: boolean) => {
       if (apiRef.current) apiRef.current.isLooping = v;
@@ -91,6 +110,24 @@ export const HiddenSynthBridge = forwardRef<
         api.metronomeVolume = metronome ? 1 : 0;
         api.countInVolume = countIn ? 1 : 0;
 
+        api.scoreLoaded.on((score: any) => {
+          const mbs: any[] = score?.masterBars ?? [];
+          barStartsRef.current = mbs.map((mb) => mb.start || 0);
+          barDurationsRef.current = mbs.map((mb) => {
+            try {
+              return mb.calculateDuration ? mb.calculateDuration() : 3840;
+            } catch {
+              return 3840;
+            }
+          });
+          if (mbs.length > 0) {
+            const last = mbs.length - 1;
+            totalTicksRef.current =
+              (barStartsRef.current[last] || 0) + (barDurationsRef.current[last] || 3840);
+          } else {
+            totalTicksRef.current = 0;
+          }
+        });
         api.playerReady.on(() => {
           if (!disposed) onPlayerReady?.(true);
         });
@@ -99,9 +136,44 @@ export const HiddenSynthBridge = forwardRef<
         });
         api.playerPositionChanged.on((e: any) => {
           const now = Date.now();
-          if (!disposed && now - lastPosEmit > 180) {
+          if (!disposed && now - lastPosEmit >= 50) {
             lastPosEmit = now;
-            onPositionChange?.(e.currentTime || 0, e.endTime || 0);
+            const currentTime = e.currentTime || 0;
+            const endTime = e.endTime || 0;
+            if (endTime > 0) lastEndTimeRef.current = endTime;
+            const tick = e.currentTick || 0;
+            const endTick = e.endTick || totalTicksRef.current || 1;
+            const starts = barStartsRef.current;
+            let barIndex = -1;
+            let barProgress = 0;
+            let barDurationMs = 2000;
+            if (starts.length > 0) {
+              barIndex = 0;
+              for (let i = 0; i < starts.length; i++) {
+                if (starts[i] <= tick) barIndex = i;
+                else break;
+              }
+              const startTick = starts[barIndex] || 0;
+              const nextTick =
+                barIndex + 1 < starts.length
+                  ? starts[barIndex + 1]
+                  : Math.max(endTick, totalTicksRef.current, startTick + (barDurationsRef.current[barIndex] || 3840));
+              const spanTicks = Math.max(1, nextTick - startTick);
+              barProgress = Math.max(0, Math.min(1, (tick - startTick) / spanTicks));
+              if (endTime > 0 && endTick > 0) {
+                barDurationMs = Math.max(200, (spanTicks / endTick) * endTime);
+              }
+            }
+            onPositionChange?.(currentTime, endTime);
+            onCursorChange?.({
+              currentTime,
+              endTime,
+              barIndex,
+              barProgress,
+              barDurationMs,
+              playbackSpeed: api.playbackSpeed || 1,
+              totalBars: starts.length,
+            });
           }
         });
         api.playedBeatChanged.on((beat: any) => {

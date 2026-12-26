@@ -58,7 +58,7 @@ describe('asciiPlayback compiler', () => {
     expect(tex).toContain('12.1');
   });
 
-  it('splits long barless runs into multiple alphaTex bars', () => {
+  it('splits long barless runs into multiple alphaTex bars with contiguous column ranges', () => {
     const raw = [
       'e|-2-3-5-7-9-10-12-10-9-7-5-3-2-3-5-7-9-10-12-14-12-10-9-7-5-3-2-0',
       'B|----------------------------------------------------------------',
@@ -71,5 +71,10 @@ describe('asciiPlayback compiler', () => {
     const compiled = compileAsciiToAlphaTex(raw);
     expect(compiled.totalBars).toBeGreaterThanOrEqual(3);
     expect(compiled.alphaTex).not.toBeNull();
+    expect(compiled.barToStaffMap[0].startCol).toBe(0);
+    for (let i = 1; i < compiled.barToStaffMap.length; i++) {
+      expect(compiled.barToStaffMap[i].startCol).toBe(compiled.barToStaffMap[i - 1].endCol);
+      expect(compiled.barToStaffMap[i].endCol).toBeGreaterThan(compiled.barToStaffMap[i].startCol);
+    }
   });
 });

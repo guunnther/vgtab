@@ -330,22 +330,59 @@ function findSafeSplitColumn(measure: string[], maxContentWidth: number): number
   return maxContentWidth;
 }
 
-function splitMeasureSafely(measure: string[], maxContentWidth: number): string[][] {
+/**
+ * Exact character-column range for a portion of a measure placed inside a
+ * reflowed staff chunk. Used to sync sliding playheads with rendered ASCII.
+ */
+export interface ReflowChunkMeasureRange {
+  measureIndex: number;
+  /** Inclusive start column within the original measure */
+  origStartCol: number;
+  /** Exclusive end column within the original measure */
+  origEndCol: number;
+  /** Inclusive start character index in the formatted chunk line (after `label|`) */
+  textStartCol: number;
+  /** Exclusive end character index in the formatted chunk line */
+  textEndCol: number;
+}
+
+export interface ReflowedStaffChunk {
+  staff: StaffBlock;
+  prefixWidth: number;
+  totalCols: number;
+  ranges: ReflowChunkMeasureRange[];
+}
+
+function splitMeasureSafelyWithRanges(
+  measure: string[],
+  maxContentWidth: number,
+): Array<{ rows: string[]; origStartCol: number; origEndCol: number }> {
   const padded = padRows(measure, '-');
   const totalWidth = padded[0]?.length ?? 0;
-  if (totalWidth <= maxContentWidth) return [padded];
-
-  const chunks: string[][] = [];
-  let remaining = padded;
-
-  while ((remaining[0]?.length ?? 0) > maxContentWidth) {
-    const splitCol = findSafeSplitColumn(remaining, maxContentWidth);
-    chunks.push(remaining.map((row) => row.slice(0, splitCol)));
-    remaining = remaining.map((row) => row.slice(splitCol));
+  if (totalWidth <= maxContentWidth) {
+    return [{ rows: padded, origStartCol: 0, origEndCol: totalWidth }];
   }
 
-  if ((remaining[0]?.length ?? 0) > 0) {
-    chunks.push(remaining);
+  const chunks: Array<{ rows: string[]; origStartCol: number; origEndCol: number }> = [];
+  let offset = 0;
+
+  while (totalWidth - offset > maxContentWidth) {
+    const remaining = padded.map((row) => row.slice(offset));
+    const splitCol = findSafeSplitColumn(remaining, maxContentWidth);
+    chunks.push({
+      rows: remaining.map((row) => row.slice(0, splitCol)),
+      origStartCol: offset,
+      origEndCol: offset + splitCol,
+    });
+    offset += splitCol;
+  }
+
+  if (offset < totalWidth) {
+    chunks.push({
+      rows: padded.map((row) => row.slice(offset)),
+      origStartCol: offset,
+      origEndCol: totalWidth,
+    });
   }
 
   return chunks;
@@ -353,10 +390,13 @@ function splitMeasureSafely(measure: string[], maxContentWidth: number): string[
 
 /**
  * Reflow a StaffBlock so that every emitted chunk renders within
- * `maxCharsPerLine` columns (including string label prefix and closing barline).
- * Preserves exact vertical column alignment across all strings in every chunk.
+ * `maxCharsPerLine` columns, returning exact original-to-rendered column maps
+ * so audio playback cursors can slide accurately across reflowed ASCII staves.
  */
-export function reflowStaff(staff: StaffBlock, maxCharsPerLine: number): StaffBlock[] {
+export function reflowStaffWithRanges(
+  staff: StaffBlock,
+  maxCharsPerLine: number,
+): ReflowedStaffChunk[] {
   if (staff.strings.length === 0 || staff.measures.length === 0) {
     return [];
   }
@@ -365,23 +405,31 @@ export function reflowStaff(staff: StaffBlock, maxCharsPerLine: number): StaffBl
   // Reserve 1 column for the trailing closing '|'
   const budget = Math.max(8, Math.floor(maxCharsPerLine) - prefixWidth - 1);
 
-  const chunks: StaffBlock[] = [];
+  const chunks: ReflowedStaffChunk[] = [];
   let currentMeasures: string[][] = [];
+  let currentRanges: ReflowChunkMeasureRange[] = [];
   let currentWidth = 0;
 
   const flushChunk = () => {
     if (currentMeasures.length > 0) {
       chunks.push({
-        type: 'staff',
-        strings: staff.strings,
-        measures: currentMeasures,
+        staff: {
+          type: 'staff',
+          strings: staff.strings,
+          measures: currentMeasures,
+        },
+        prefixWidth,
+        totalCols: prefixWidth + currentWidth + 1,
+        ranges: currentRanges,
       });
       currentMeasures = [];
+      currentRanges = [];
       currentWidth = 0;
     }
   };
 
-  for (const rawMeasure of staff.measures) {
+  for (let measureIndex = 0; measureIndex < staff.measures.length; measureIndex++) {
+    const rawMeasure = staff.measures[measureIndex];
     const measure = padRows(rawMeasure, '-');
     const measureWidth = measure[0]?.length ?? 0;
     if (measureWidth === 0) continue;
@@ -389,12 +437,26 @@ export function reflowStaff(staff: StaffBlock, maxCharsPerLine: number): StaffBl
     if (measureWidth > budget) {
       // Flush any measures already queued so this wide measure starts cleanly
       flushChunk();
-      const splitPieces = splitMeasureSafely(measure, budget);
+      const splitPieces = splitMeasureSafelyWithRanges(measure, budget);
       for (const piece of splitPieces) {
+        const pieceWidth = piece.rows[0]?.length ?? 0;
         chunks.push({
-          type: 'staff',
-          strings: staff.strings,
-          measures: [piece],
+          staff: {
+            type: 'staff',
+            strings: staff.strings,
+            measures: [piece.rows],
+          },
+          prefixWidth,
+          totalCols: prefixWidth + pieceWidth + 1,
+          ranges: [
+            {
+              measureIndex,
+              origStartCol: piece.origStartCol,
+              origEndCol: piece.origEndCol,
+              textStartCol: prefixWidth,
+              textEndCol: prefixWidth + pieceWidth,
+            },
+          ],
         });
       }
       continue;
@@ -406,12 +468,30 @@ export function reflowStaff(staff: StaffBlock, maxCharsPerLine: number): StaffBl
       flushChunk();
     }
 
+    const activeSeparator = currentMeasures.length > 0 ? 1 : 0;
+    const textStartCol = prefixWidth + currentWidth + activeSeparator;
     currentMeasures.push(measure);
-    currentWidth += (currentMeasures.length > 1 ? 1 : 0) + measureWidth;
+    currentRanges.push({
+      measureIndex,
+      origStartCol: 0,
+      origEndCol: measureWidth,
+      textStartCol,
+      textEndCol: textStartCol + measureWidth,
+    });
+    currentWidth += activeSeparator + measureWidth;
   }
 
   flushChunk();
   return chunks;
+}
+
+/**
+ * Reflow a StaffBlock so that every emitted chunk renders within
+ * `maxCharsPerLine` columns (including string label prefix and closing barline).
+ * Preserves exact vertical column alignment across all strings in every chunk.
+ */
+export function reflowStaff(staff: StaffBlock, maxCharsPerLine: number): StaffBlock[] {
+  return reflowStaffWithRanges(staff, maxCharsPerLine).map((chunk) => chunk.staff);
 }
 
 /**
