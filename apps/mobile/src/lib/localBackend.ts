@@ -1,6 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import {
   CONSOLE_CATALOG,
+  DIFFICULTY_ESTIMATOR_VERSION,
   estimateAsciiDifficulty,
   filterFuzzyGameMatches,
   getConsoleDefinition,
@@ -460,12 +461,35 @@ function parseGameTabsDetailHtml(html: string, id: string, sourceUrl: string): U
   let qualityRating: number | null = null;
 
   const diffJson = decodedHtml.match(/"average_difficulty_rating"\s*:\s*(\d+(?:\.\d+)?|null)/i);
+  const hasAuthDiff = Boolean(diffJson);
   if (diffJson && diffJson[1] !== 'null') {
     difficulty = normalizeDifficulty(Number(diffJson[1]));
   }
   const qualJson = decodedHtml.match(/"average_quality_rating"\s*:\s*(\d+(?:\.\d+)?|null)/i);
+  const hasAuthQual = Boolean(qualJson);
   if (qualJson && qualJson[1] !== 'null') {
     qualityRating = normalizeQualityRating(Number(qualJson[1]));
+  }
+
+  // Fallback to non-dialog rating pips only when embedded JSON fields are absent
+  if (!hasAuthDiff || !hasAuthQual) {
+    const strippedDialogs = html.replace(
+      /<div[^>]*class="[^"]*(?:how-ratings-work-dialog-example|dialog)[^"]*"[\s\S]*?<\/div>/gi,
+      '',
+    );
+    const pipRegex = /title="([^"]*rating[^"]*)"/gi;
+    let pm: RegExpExecArray | null;
+    while ((pm = pipRegex.exec(strippedDialogs)) !== null) {
+      const title = pm[1].trim();
+      if (!hasAuthDiff && difficulty === null) {
+        const dm = title.match(/^(\d+(?:\.\d+)?)\s+average\s+difficulty\s+rating/i);
+        if (dm) difficulty = normalizeDifficulty(Number(dm[1]));
+      }
+      if (!hasAuthQual && qualityRating === null) {
+        const qm = title.match(/^(\d+(?:\.\d+)?)\s+average\s+quality\s+rating/i);
+        if (qm) qualityRating = normalizeQualityRating(Number(qm[1]));
+      }
+    }
   }
 
   return {
@@ -617,8 +641,59 @@ class LocalMobileBackend {
       // Keep default sync state
     }
 
+    // Refresh stale/missing estimates across already-cached tab bodies on disk (zero network!)
+    await this.backfillEstimatedDifficulties();
+
     // Kick off non-blocking background initial/incremental sync on app launch
     void this.runSync();
+  }
+
+  private attachEstimate(tab: UnifiedTab): UnifiedTab {
+    if (
+      tab.format === 'ascii' &&
+      tab.rawContent &&
+      (tab.difficulty === null ||
+        (tab.difficultyEstimated &&
+          (tab.estimatorVersion ?? 0) < DIFFICULTY_ESTIMATOR_VERSION))
+    ) {
+      const est = estimateAsciiDifficulty(tab.rawContent);
+      if (est !== null) {
+        return {
+          ...tab,
+          difficulty: est,
+          difficultyEstimated: true,
+          estimatorVersion: DIFFICULTY_ESTIMATOR_VERSION,
+        };
+      }
+    }
+    return tab;
+  }
+
+  private async backfillEstimatedDifficulties(): Promise<void> {
+    try {
+      const files = await FileSystem.readDirectoryAsync(TABS_DIR);
+      let changed = false;
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        const fullPath = `${TABS_DIR}${file}`;
+        try {
+          const parsed = JSON.parse(await FileSystem.readAsStringAsync(fullPath)) as UnifiedTab;
+          const enriched = this.attachEstimate(parsed);
+          if (enriched !== parsed) {
+            await FileSystem.writeAsStringAsync(fullPath, JSON.stringify(enriched)).catch(() => undefined);
+            this.upsertMetadata([toSummary(enriched, true)]);
+            changed = true;
+          }
+        } catch {
+          // Skip unreadable entry
+        }
+      }
+      if (changed) {
+        await this.persistCatalog();
+      }
+    } catch {
+      // Directory may not exist yet
+    }
   }
 
   private async persistCatalog(): Promise<void> {
@@ -642,10 +717,15 @@ class LocalMobileBackend {
         this.catalog.set(item.id, item);
         continue;
       }
-      // Preserve real community ratings, cached estimates, and hasContent flag
+      // Preserve real community ratings, fresher estimates, and hasContent flag
+      const existingIsCommunity = existing.difficulty !== null && !existing.difficultyEstimated;
+      const incomingIsCommunity = item.difficulty !== null && !item.difficultyEstimated;
       const keepExistingDiff =
-        (existing.difficulty !== null && !existing.difficultyEstimated) ||
-        (item.difficulty === null && existing.difficulty !== null);
+        (existingIsCommunity && !incomingIsCommunity) ||
+        (item.difficulty === null && existing.difficulty !== null) ||
+        (existing.difficultyEstimated &&
+          item.difficultyEstimated &&
+          (existing.estimatorVersion ?? 0) > (item.estimatorVersion ?? 0));
       this.catalog.set(item.id, {
         ...existing,
         ...item,
@@ -653,6 +733,9 @@ class LocalMobileBackend {
         difficultyEstimated: keepExistingDiff
           ? existing.difficultyEstimated
           : item.difficultyEstimated,
+        estimatorVersion: keepExistingDiff
+          ? existing.estimatorVersion
+          : item.estimatorVersion,
         qualityRating: item.qualityRating ?? existing.qualityRating,
         hasContent: existing.hasContent || item.hasContent,
       });
@@ -1120,14 +1203,20 @@ class LocalMobileBackend {
       return { tab: fixture };
     }
 
-    // 2. Check persistent on-device tab file cache (instant across app restarts!)
+    // 2. Check persistent on-device tab file cache (refresh stale v1 estimates automatically!)
     const tabFile = `${TABS_DIR}${safeFileKey(id)}.json`;
     try {
       const info = await FileSystem.getInfoAsync(tabFile);
       if (info.exists) {
         const cached = JSON.parse(await FileSystem.readAsStringAsync(tabFile)) as UnifiedTab;
         if (cached.rawContent || cached.fileUrl) {
-          return { tab: cached };
+          const enriched = this.attachEstimate(cached);
+          if (enriched !== cached) {
+            await FileSystem.writeAsStringAsync(tabFile, JSON.stringify(enriched)).catch(() => undefined);
+            this.upsertMetadata([toSummary(enriched, true)]);
+            await this.persistCatalog();
+          }
+          return { tab: enriched };
         }
       }
     } catch {
@@ -1178,13 +1267,8 @@ class LocalMobileBackend {
       throw new Error(`Could not load tab ${id}`);
     }
 
-    // Attach algorithmic difficulty estimate when no community rating exists
-    if (fetched.format === 'ascii' && fetched.rawContent && fetched.difficulty === null) {
-      const est = estimateAsciiDifficulty(fetched.rawContent);
-      if (est !== null) {
-        fetched = { ...fetched, difficulty: est, difficultyEstimated: true };
-      }
-    }
+    // Attach v2 algorithmic difficulty estimate when no community rating exists
+    fetched = this.attachEstimate(fetched);
 
     // Persist full tab permanently across app starts + update catalog summary
     await FileSystem.writeAsStringAsync(tabFile, JSON.stringify(fetched)).catch(() => undefined);

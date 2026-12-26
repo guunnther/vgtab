@@ -70,6 +70,31 @@ function parseLabeledStaffLine(line: string): { label: string; body: string } | 
   return { label, body };
 }
 
+function defaultLabelsForCount(count: number): string[] {
+  if (count === 4) return ['1', '2', '3', '4'];
+  if (count === 5) return ['1', '2', '3', '4', '5'];
+  if (count === 6) return ['e', 'B', 'G', 'D', 'A', 'E'];
+  if (count === 7) return ['e', 'B', 'G', 'D', 'A', 'E', 'B'];
+  if (count === 8) return ['e', 'B', 'G', 'D', 'A', 'E', 'B', 'F#'];
+  return Array.from({ length: count }, (_, idx) => String(idx + 1));
+}
+
+function looksLikeAlignedUnlabeledStaff(group: string[]): boolean {
+  if (group.length < 4) return false;
+  // Require similar lengths so random consecutive dash lines aren't merged
+  const lengths = group.map((l) => l.trim().length);
+  const minLen = Math.min(...lengths);
+  const maxLen = Math.max(...lengths);
+  if (minLen < 8 || maxLen - minLen > 12) return false;
+
+  // If lines start with '|' (e.g. Mandolin-Wild's 4-string Kass' Theme), it's unmistakably a staff
+  if (group.every((l) => l.trimStart().startsWith('|'))) return true;
+
+  // Otherwise require at least one digit or shared barline column
+  const hasDigit = group.some((l) => /\d/.test(l));
+  const hasPipe = group.every((l) => l.includes('|'));
+  return hasDigit || hasPipe;
+}
 function isUnlabeledStaffLine(line: string): boolean {
   const trimmed = line.trim();
   if (trimmed.length < 10) return false;
@@ -249,25 +274,48 @@ export function parseAsciiTab(raw: string): TabBlock[] {
       }
     }
 
-    // 2. Check for an unlabeled 6-line staff starting at line i
+    // 2. Check for an unlabeled staff (4–8 lines, e.g. mandolin, bass, guitar, 7-string)
     if (isUnlabeledStaffLine(lines[i])) {
       let j = i;
       while (j < lines.length && isUnlabeledStaffLine(lines[j])) {
         j += 1;
       }
       const runLength = j - i;
-      if (runLength >= 6 && runLength % 6 === 0) {
-        flushText();
-        const defaultLabels = ['e', 'B', 'G', 'D', 'A', 'E'];
-        for (let offset = 0; offset < runLength; offset += 6) {
-          const group = lines.slice(i + offset, i + offset + 6).map((l) => l.trimEnd());
-          // Remove common leading spaces so columns stay aligned
-          const minIndent = Math.min(...group.map((l) => (l.match(/^\s*/) ?? [''])[0].length));
-          const dedented = group.map((l) => l.slice(minIndent));
-          blocks.push(buildStaffBlock(defaultLabels, dedented));
+      if (runLength >= 4) {
+        const groupSizes: number[] = [];
+        if (runLength >= 6 && runLength % 6 === 0) {
+          for (let offset = 0; offset < runLength; offset += 6) groupSizes.push(6);
+        } else if (runLength >= 4 && runLength <= 8) {
+          groupSizes.push(runLength);
+        } else if (runLength >= 8 && runLength % 4 === 0) {
+          for (let offset = 0; offset < runLength; offset += 4) groupSizes.push(4);
         }
-        i = j;
-        continue;
+
+        if (groupSizes.length > 0) {
+          let cursor = i;
+          let allValid = true;
+          const groups: string[][] = [];
+          for (const sz of groupSizes) {
+            const group = lines.slice(cursor, cursor + sz).map((l) => l.trimEnd());
+            if (!looksLikeAlignedUnlabeledStaff(group)) {
+              allValid = false;
+              break;
+            }
+            groups.push(group);
+            cursor += sz;
+          }
+
+          if (allValid && groups.length > 0) {
+            flushText();
+            for (const group of groups) {
+              const minIndent = Math.min(...group.map((l) => (l.match(/^\s*/) ?? [''])[0].length));
+              const dedented = group.map((l) => l.slice(minIndent));
+              blocks.push(buildStaffBlock(defaultLabelsForCount(group.length), dedented));
+            }
+            i = j;
+            continue;
+          }
+        }
       }
     }
 

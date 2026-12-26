@@ -120,4 +120,50 @@ describe('CatalogIndexer & SQLite catalog queries', () => {
 
     db.close();
   });
+
+  it('refreshes stale estimated difficulties via estimator_version without touching community ratings', () => {
+    const db = new TabCacheDB(':memory:');
+    const sampleAscii = [
+      '|-------------------------|-------------------------|',
+      '|---------------------3---|-2-----------------------|',
+      '|-----2-----3-2-1-2-------|-0-------3-------3-------|',
+      '|-------------------------|---------4-------4-------|',
+    ].join('\n');
+
+    // Stale v1 estimated tab -> should recompute to v2
+    db.upsertTab({
+      ...makeTab({
+        id: 'gametabs:est-tab',
+        difficulty: 1.5,
+        difficultyEstimated: true,
+        estimatorVersion: 1,
+      }),
+      rawContent: sampleAscii,
+    });
+
+    // Real community-rated tab -> must NEVER be overwritten
+    db.upsertTab({
+      ...makeTab({
+        id: 'gametabs:comm-tab',
+        difficulty: 4.2,
+        difficultyEstimated: false,
+        estimatorVersion: 0,
+      }),
+      rawContent: sampleAscii,
+    });
+
+    const updated = db.backfillEstimatedDifficulties();
+    expect(updated).toBe(1);
+
+    const estRow = db.getTab('gametabs:est-tab', true)!.tab;
+    expect(estRow.difficultyEstimated).toBe(true);
+    expect(estRow.estimatorVersion).toBe(2);
+    expect(estRow.difficulty).not.toBe(1.5);
+
+    const commRow = db.getTab('gametabs:comm-tab', true)!.tab;
+    expect(commRow.difficultyEstimated).toBe(false);
+    expect(commRow.difficulty).toBe(4.2);
+
+    db.close();
+  });
 });

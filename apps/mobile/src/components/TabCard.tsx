@@ -16,6 +16,7 @@ interface TabCardProps {
   onToggleFavorite: () => void;
   onDelete?: () => void;
   offlineBadge?: boolean;
+  isRating?: boolean;
 }
 
 export function TabCard({
@@ -25,6 +26,7 @@ export function TabCard({
   onToggleFavorite,
   onDelete,
   offlineBadge,
+  isRating,
 }: TabCardProps) {
   const consoleStyle = getConsoleBadgeStyle(tab.console);
   const diffStyle = getDifficultyBadgeStyle(tab.difficulty);
@@ -116,7 +118,7 @@ export function TabCard({
         </Text>
       </View>
 
-      {hasDifficulty || hasQuality ? (
+      {hasDifficulty || hasQuality || isRating ? (
         <View style={styles.ratingsRow}>
           {hasDifficulty ? (
             <View
@@ -135,6 +137,10 @@ export function TabCard({
                 {getDifficultyLabel(tab.difficulty)}
                 {tab.difficultyEstimated ? ' (Est.)' : ''}
               </Text>
+            </View>
+          ) : isRating ? (
+            <View style={styles.estimatingPill}>
+              <Text style={styles.estimatingText}>Estimating…</Text>
             </View>
           ) : null}
 
@@ -293,5 +299,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#FDE68A',
+  },
+  estimatingPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: darkPalette.border,
+    backgroundColor: 'rgba(245, 158, 11, 0.08)',
+  },
+  estimatingText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: darkPalette.textMuted,
   },
 });

@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DIFFICULTY_ESTIMATOR_VERSION,
   estimateAsciiDifficulty,
   getDifficultyRangeForTier,
   getGenreById,
@@ -33,6 +34,7 @@ interface TabRow {
   format: UnifiedTab['format'];
   difficulty: number | null;
   difficulty_estimated: number;
+  estimator_version: number;
   quality_rating: number | null;
   raw_content: string | null;
   file_url: string | null;
@@ -115,6 +117,9 @@ export class TabCacheDB {
     if (!colNames.has('difficulty_estimated')) {
       this.db.exec('ALTER TABLE tabs ADD COLUMN difficulty_estimated INTEGER NOT NULL DEFAULT 0');
     }
+    if (!colNames.has('estimator_version')) {
+      this.db.exec('ALTER TABLE tabs ADD COLUMN estimator_version INTEGER NOT NULL DEFAULT 0');
+    }
     if (!colNames.has('quality_rating')) {
       this.db.exec('ALTER TABLE tabs ADD COLUMN quality_rating REAL');
     }
@@ -135,6 +140,7 @@ export class TabCacheDB {
       format: row.format,
       difficulty: row.difficulty ?? null,
       difficultyEstimated: Boolean(row.difficulty_estimated),
+      estimatorVersion: row.estimator_version ?? 0,
       qualityRating: row.quality_rating ?? null,
       rawContent: row.raw_content,
       fileUrl: row.file_url,
@@ -146,10 +152,10 @@ export class TabCacheDB {
     const stmt = this.db.prepare(`
       INSERT INTO tabs (
         id, source, source_url, game, console, song_title, author, tuning,
-        format, difficulty, difficulty_estimated, quality_rating, raw_content, file_url, fetched_at, expires_at
+        format, difficulty, difficulty_estimated, estimator_version, quality_rating, raw_content, file_url, fetched_at, expires_at
       ) VALUES (
         @id, @source, @source_url, @game, @console, @song_title, @author, @tuning,
-        @format, @difficulty, @difficulty_estimated, @quality_rating, @raw_content, @file_url, @fetched_at, @expires_at
+        @format, @difficulty, @difficulty_estimated, @estimator_version, @quality_rating, @raw_content, @file_url, @fetched_at, @expires_at
       )
       ON CONFLICT(id) DO UPDATE SET
         source = excluded.source,
@@ -171,6 +177,12 @@ export class TabCacheDB {
           WHEN excluded.difficulty IS NOT NULL THEN excluded.difficulty_estimated
           ELSE tabs.difficulty_estimated
         END,
+        estimator_version = CASE
+          WHEN excluded.difficulty IS NOT NULL AND excluded.difficulty_estimated = 0 THEN 0
+          WHEN tabs.difficulty IS NOT NULL AND tabs.difficulty_estimated = 0 THEN 0
+          WHEN excluded.difficulty_estimated = 1 AND excluded.estimator_version >= tabs.estimator_version THEN excluded.estimator_version
+          ELSE tabs.estimator_version
+        END,
         quality_rating = COALESCE(excluded.quality_rating, tabs.quality_rating),
         raw_content = COALESCE(excluded.raw_content, tabs.raw_content),
         file_url = COALESCE(excluded.file_url, tabs.file_url),
@@ -190,6 +202,7 @@ export class TabCacheDB {
       format: tab.format,
       difficulty: tab.difficulty ?? null,
       difficulty_estimated: tab.difficultyEstimated ? 1 : 0,
+      estimator_version: tab.estimatorVersion ?? 0,
       quality_rating: tab.qualityRating ?? null,
       raw_content: tab.rawContent,
       file_url: tab.fileUrl,
@@ -199,27 +212,31 @@ export class TabCacheDB {
   }
 
   /**
-   * Compute estimated difficulty locally for any already-cached ASCII tabs
-   * that have no community difficulty rating yet. Zero network calls.
+   * Compute (or refresh stale-version) estimated difficulty locally for any
+   * cached ASCII tabs that have no community difficulty rating. Zero network calls.
    */
   backfillEstimatedDifficulties(): number {
     const rows = this.db
       .prepare(
-        "SELECT id, raw_content FROM tabs WHERE format = 'ascii' AND raw_content IS NOT NULL AND difficulty IS NULL",
+        `SELECT id, raw_content FROM tabs
+         WHERE format = 'ascii' AND raw_content IS NOT NULL
+           AND (difficulty IS NULL OR (difficulty_estimated = 1 AND estimator_version < ?))`,
       )
-      .all() as Array<{ id: string; raw_content: string }>;
+      .all(DIFFICULTY_ESTIMATOR_VERSION) as Array<{ id: string; raw_content: string }>;
 
     if (rows.length === 0) return 0;
 
     const updateStmt = this.db.prepare(
-      'UPDATE tabs SET difficulty = ?, difficulty_estimated = 1 WHERE id = ? AND difficulty IS NULL',
+      `UPDATE tabs
+       SET difficulty = ?, difficulty_estimated = 1, estimator_version = ?
+       WHERE id = ? AND (difficulty IS NULL OR difficulty_estimated = 1)`,
     );
     let updated = 0;
     const run = this.db.transaction(() => {
       for (const r of rows) {
         const est = estimateAsciiDifficulty(r.raw_content);
         if (est !== null) {
-          updateStmt.run(est, r.id);
+          updateStmt.run(est, DIFFICULTY_ESTIMATOR_VERSION, r.id);
           updated += 1;
         }
       }
@@ -500,6 +517,7 @@ export class TabCacheDB {
       format: row.format,
       difficulty: row.difficulty ?? null,
       difficultyEstimated: Boolean(row.difficulty_estimated),
+      estimatorVersion: row.estimator_version ?? 0,
       qualityRating: row.quality_rating ?? null,
       fileUrl: row.file_url,
       hasContent: Boolean(row.raw_content || (isGuitarProFormat(row.format) && row.file_url)),
@@ -513,7 +531,7 @@ export class TabCacheDB {
 
       const rows = this.db
         .prepare(
-          `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, quality_rating, file_url, raw_content
+          `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url, raw_content
            FROM tabs ${whereSql} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
         )
         .all(...args, limit, offset) as TabRow[];
@@ -525,7 +543,7 @@ export class TabCacheDB {
     // Lenient / fuzzy search & series/genre filters in pure TS
     const candidates = this.db
       .prepare(
-        `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, quality_rating, file_url, raw_content
+        `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url, raw_content
          FROM tabs ${whereSql} ORDER BY ${orderSql}`,
       )
       .all(...args) as TabRow[];

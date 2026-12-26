@@ -47,6 +47,11 @@ import {
   setApiBaseUrl,
   triggerSync,
 } from '@/lib/api';
+import {
+  clearAttemptedRatingsCache,
+  runRatingQueue,
+  type RatingQueueProgress,
+} from '@/lib/ratingQueue';
 import { darkPalette } from '@/theme/tokens';
 
 const APP_ICON_ASSET = require('../../../assets/icon.png');
@@ -87,6 +92,12 @@ export default function BrowseScreen() {
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverUrlDraft, setServerUrlDraft] = useState(getApiBaseUrl());
   const [apiReady, setApiReady] = useState(false);
+  const [ratingProgress, setRatingProgress] = useState<RatingQueueProgress>({
+    active: false,
+    done: 0,
+    total: 0,
+    currentId: null,
+  });
 
   useEffect(() => {
     loadSavedApiBaseUrl()
@@ -176,6 +187,44 @@ export default function BrowseScreen() {
         limit: visibleLimit,
       }),
   });
+
+  // Polite background rating queue: when searching or sorting by difficulty,
+  // fetch & estimate up to 15 unrated visible ASCII tabs (<= 1 req/sec, cached forever)
+  // so every search result gets a real sortable difficulty rating automatically!
+  const shouldAutoRate =
+    viewMode === 'all' &&
+    (Boolean(debouncedQuery.trim()) ||
+      selectedSort === 'difficulty_asc' ||
+      selectedSort === 'difficulty_desc' ||
+      Boolean(selectedSeriesId) ||
+      Boolean(selectedConsole !== 'All'));
+  const ratingKey = `${debouncedQuery}|${selectedConsole}|${selectedSeriesId ?? ''}|${selectedGenreId ?? ''}|${selectedSort}`;
+  const tabsRef = useRef(data?.tabs ?? []);
+  tabsRef.current = data?.tabs ?? [];
+  const dataCount = data?.tabs?.length ?? 0;
+
+  useEffect(() => {
+    if (!apiReady || !shouldAutoRate || dataCount === 0) {
+      setRatingProgress({ active: false, done: 0, total: 0, currentId: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void runRatingQueue(tabsRef.current, {
+        signal: controller.signal,
+        onProgress: setRatingProgress,
+        onTabRated: () => {
+          queryClient.invalidateQueries({ queryKey: ['tabs'] });
+        },
+      });
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [apiReady, shouldAutoRate, ratingKey, dataCount, queryClient]);
 
   const handleSaveServerUrl = async () => {
     const saved = await setApiBaseUrl(serverUrlDraft);
@@ -552,11 +601,21 @@ export default function BrowseScreen() {
             contentContainerStyle={styles.listContent}
             columnWrapperStyle={listCols > 1 ? styles.columnWrap : undefined}
             ListHeaderComponent={
-              <Text style={styles.resultCount}>
-                {data?.hasMore
-                  ? `Showing ${data.tabs.length} of ${data.total} tabs`
-                  : `${data?.total ?? 0} ${data?.total === 1 ? 'tab' : 'tabs'} found`}
-              </Text>
+              <View style={styles.resultHeaderRow}>
+                <Text style={styles.resultCount}>
+                  {data?.hasMore
+                    ? `Showing ${data.tabs.length} of ${data.total} tabs`
+                    : `${data?.total ?? 0} ${data?.total === 1 ? 'tab' : 'tabs'} found`}
+                </Text>
+                {ratingProgress.active && ratingProgress.total > 0 ? (
+                  <View style={styles.ratingStatusPill}>
+                    <ActivityIndicator size={10} color={darkPalette.accent} />
+                    <Text style={styles.ratingStatusText}>
+                      Estimating {ratingProgress.done}/{ratingProgress.total}…
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             }
             ListFooterComponent={
               data?.hasMore ? (
@@ -590,6 +649,7 @@ export default function BrowseScreen() {
                 <TabCard
                   tab={item}
                   isFavorite={isFavorite(item.id)}
+                  isRating={ratingProgress.active && ratingProgress.currentId === item.id}
                   onPress={() =>
                     router.push({
                       pathname: '/tab/[id]',
@@ -654,6 +714,7 @@ export default function BrowseScreen() {
             {isStandaloneMode() ? (
               <Pressable
                 onPress={async () => {
+                  clearAttemptedRatingsCache();
                   await clearCacheAndResync();
                   setServerModalOpen(false);
                   await queryClient.invalidateQueries({ queryKey: ['tabs'] });
@@ -862,11 +923,33 @@ const styles = StyleSheet.create({
     color: darkPalette.warning,
     flex: 1,
   },
+  resultHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
   resultCount: {
     fontSize: 12,
     fontWeight: '600',
     color: darkPalette.textMuted,
-    marginBottom: 4,
+  },
+  ratingStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    backgroundColor: darkPalette.accentSoft,
+  },
+  ratingStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: darkPalette.accent,
   },
   listContent: {
     paddingBottom: 28,

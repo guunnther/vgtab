@@ -1,5 +1,6 @@
 import {
   CONSOLE_CATALOG,
+  DIFFICULTY_ESTIMATOR_VERSION,
   estimateAsciiDifficulty,
   getDifficultyRangeForTier,
   getSeriesById,
@@ -291,10 +292,21 @@ export class TabAggregator {
 
   async getTab(id: string): Promise<{ tab: UnifiedTab | null; warning?: string }> {
     const attachEstimate = (tab: UnifiedTab): UnifiedTab => {
-      if (tab.format === 'ascii' && tab.rawContent && tab.difficulty === null) {
+      if (
+        tab.format === 'ascii' &&
+        tab.rawContent &&
+        (tab.difficulty === null ||
+          (tab.difficultyEstimated &&
+            (tab.estimatorVersion ?? 0) < DIFFICULTY_ESTIMATOR_VERSION))
+      ) {
         const est = estimateAsciiDifficulty(tab.rawContent);
         if (est !== null) {
-          return { ...tab, difficulty: est, difficultyEstimated: true };
+          return {
+            ...tab,
+            difficulty: est,
+            difficultyEstimated: true,
+            estimatorVersion: DIFFICULTY_ESTIMATOR_VERSION,
+          };
         }
       }
       return tab;

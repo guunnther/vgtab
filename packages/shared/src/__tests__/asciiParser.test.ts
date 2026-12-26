@@ -239,4 +239,26 @@ describe('parseAsciiTab', () => {
     }
     expect(flatRanges[flatRanges.length - 1].origEndCol).toBe(wideStaff.measures[0][0].length);
   });
+
+  it('parses unlabeled 4-string mandolin/bass staves (Mandolin-Wild Kass Theme regression)', () => {
+    const raw = [
+      'The Legend of Zelda: Breath of the Wild',
+      'Arr. MandolinWild',
+      '',
+      '|-------------------------|-------------------------|',
+      '|---------------------3---|-2-----------------------|',
+      '|-----2-----3-2-1-2-------|-0-------3-------3-------|',
+      '|-------------------------|---------4-------4-------|',
+    ].join('\n');
+
+    const blocks = parseAsciiTab(raw);
+    expect(blocks.some((b) => b.type === 'staff')).toBe(true);
+    const staff = blocks.find((b) => b.type === 'staff') as StaffBlock;
+    expect(staff.strings.length).toBe(4);
+    expect(staff.measures.length).toBe(2);
+
+    const reflowed = reflowStaff(staff, 32);
+    expect(reflowed.length).toBeGreaterThanOrEqual(2);
+    expect(extractColumns(reflowed)).toEqual(extractColumns([staff]));
+  });
 });

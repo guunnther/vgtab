@@ -22,6 +22,8 @@ export interface UnifiedTab {
   difficulty: number | null;
   /** True when `difficulty` was algorithmically estimated from tab content rather than community-rated */
   difficultyEstimated?: boolean;
+  /** Version of `difficultyEstimator` used to compute an estimated rating */
+  estimatorVersion?: number;
   /** Normalized 1.0–5.0 quality rating (null when source has no rating) */
   qualityRating: number | null;
   rawContent: string | null;

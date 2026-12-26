@@ -68,4 +68,19 @@ describe('estimateAsciiDifficulty', () => {
     expect(details!.chordRatio).toBeGreaterThan(0.5);
     expect(details!.techniqueRatio).toBeGreaterThan(0);
   });
+
+  it('estimates unlabeled 4-string mandolin tabs and counts uppercase techniques', () => {
+    const mandolin = [
+      '|-------------------------|-------------------------|',
+      '|---------------------3---|-2-----------------------|',
+      '|-----2-----3H2P1-2-------|-0-------3-------3-------|',
+      '|-------------------------|---------4-------4-------|',
+    ].join('\n');
+
+    const details = estimateAsciiDifficultyDetails(mandolin);
+    expect(details).not.toBeNull();
+    expect(details!.version).toBe(2);
+    expect(details!.score).toBeGreaterThan(1.5);
+    expect(details!.techniqueRatio).toBeGreaterThan(0);
+  });
 });
