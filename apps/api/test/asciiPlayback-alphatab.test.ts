@@ -83,4 +83,47 @@ describe('alphaTab round-trip for compiled ASCII fixtures', () => {
     expect(double.estimatedDurationSec).toBeLessThan(compiled.estimatedDurationSec);
     expect(compiled.estimatedDurationSec).toBeLessThan(half.estimatedDurationSec);
   });
+
+  it('transitions seamlessly across wrapped staff lines with no leading rest or stretched tail', () => {
+    const wrapped = [
+      'e|---0--2--3--5--7--8--10------',
+      'B|-----------------------------',
+      'G|-----------------------------',
+      'D|-----------------------------',
+      'A|-----------------------------',
+      'E|-----------------------------',
+      '',
+      'e|---12--10--8--7--5--3--2--0--',
+      'B|-----------------------------',
+      'G|-----------------------------',
+      'D|-----------------------------',
+      'A|-----------------------------',
+      'E|-----------------------------',
+    ].join('\n');
+
+    const compiled = compileAsciiToAlphaTex(wrapped, { title: 'Wrapped Line Seamless' });
+    expect(compiled.alphaTex).not.toBeNull();
+    // Opening 3-dash margin on either line must NOT inject a rest
+    expect(compiled.alphaTex).not.toContain(' r');
+
+    const settings = new alphaTab.Settings();
+    const importer = new alphaTab.importer.AlphaTexImporter();
+    importer.initFromString(compiled.alphaTex!, settings);
+    const score = importer.readScore();
+
+    const midiFile = new alphaTab.midi.MidiFile();
+    const handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile);
+    new alphaTab.midi.MidiFileGenerator(score, settings, handler).generate();
+
+    const noteOns = midiFile.events
+      .filter((ev) => ev.type === alphaTab.midi.MidiEventType.NoteOn)
+      .map((ev) => ev as alphaTab.midi.NoteOnEvent);
+
+    // Note 10 (index 6) -> Note 12 (index 7) crosses the wrapped line break.
+    // Its gap must match the steady eighth-note pulse (480 ticks), not a pause.
+    const internalGap = noteOns[6].tick - noteOns[5].tick;
+    const wrapGap = noteOns[7].tick - noteOns[6].tick;
+    expect(noteOns[0].tick).toBe(0);
+    expect(wrapGap).toBe(internalGap);
+  });
 });

@@ -325,7 +325,10 @@ function extractRawMeasureEvents(
  * from median inter-note spacing so sparse bars don't crawl and dense riffs
  * don't race.
  */
-function estimateGlobalColsPerBeat(measures: ParsedFullMeasure[]): number {
+function estimateGlobalTiming(measures: ParsedFullMeasure[]): {
+  colsPerBeat: number;
+  medianGap: number;
+} {
   const gaps: number[] = [];
   for (const m of measures) {
     for (let i = 1; i < m.rawEvents.length; i++) {
@@ -335,29 +338,41 @@ function estimateGlobalColsPerBeat(measures: ParsedFullMeasure[]): number {
       }
     }
   }
-  if (gaps.length === 0) return 4;
+  if (gaps.length === 0) return { colsPerBeat: 4, medianGap: 2 };
   gaps.sort((a, b) => a - b);
-  const median = gaps[Math.floor(gaps.length / 2)];
+  const medianGap = gaps[Math.floor(gaps.length / 2)];
   // Dense tabs (typical gap 2–5 cols) treat median gap as an 8th note (0.5 beat).
   // Sparse chord tabs (median gap >= 6 cols) treat it as a quarter note (1 beat).
-  const rawColsPerBeat = median >= 6 ? median : median * 2;
-  return Math.max(3, Math.min(10, rawColsPerBeat));
+  const rawColsPerBeat = medianGap >= 6 ? medianGap : medianGap * 2;
+  return {
+    colsPerBeat: Math.max(3, Math.min(10, rawColsPerBeat)),
+    medianGap,
+  };
 }
 
 function buildMeasureEvents(
   parsed: ParsedFullMeasure,
   colsPerBeat: number,
+  medianGap: number,
+  nextMeasureFirstCol: number | null,
   feel: PlaybackFeel,
 ): PlaybackEvent[] {
   const { rawEvents, width } = parsed;
   if (rawEvents.length === 0) return [];
 
   const events: PlaybackEvent[] = [];
+  const marginThreshold = Math.max(3, medianGap + 2);
 
-  // Optional leading rest when a measure begins with meaningful dash space
+  // Only emit a leading rest when opening dash space is unmistakably wider
+  // than standard ASCII tab padding (`e|---0`), preventing pauses at line wraps.
   const firstCol = rawEvents[0].columnIndex;
-  if (firstCol >= Math.max(2, Math.round(colsPerBeat * 0.45))) {
-    const restQ = quantizeToSixteenthUnits(Math.min(firstCol, colsPerBeat * 2), colsPerBeat, feel);
+  if (firstCol > marginThreshold) {
+    const trimmedLeading = Math.max(1, firstCol - Math.min(2, medianGap));
+    const restQ = quantizeToSixteenthUnits(
+      Math.min(trimmedLeading, colsPerBeat * 1.5),
+      colsPerBeat,
+      feel,
+    );
     events.push({
       columnIndex: 0,
       durationDenom: restQ.denom,
@@ -368,14 +383,42 @@ function buildMeasureEvents(
     });
   }
 
+  let maxInternalGap = medianGap;
+  for (let i = 1; i < rawEvents.length; i++) {
+    const g = rawEvents[i].columnIndex - rawEvents[i - 1].columnIndex;
+    if (g > maxInternalGap) maxInternalGap = g;
+  }
+
   for (let i = 0; i < rawEvents.length; i++) {
     const curr = rawEvents[i];
     const hasNext = i + 1 < rawEvents.length;
-    const rawDelta = hasNext ? rawEvents[i + 1].columnIndex - curr.columnIndex : width - curr.columnIndex;
-    // Cap trailing bar silence so long empty dash tails don't drag out transitions
-    const delta = hasNext
-      ? Math.max(1, rawDelta)
-      : Math.max(1, Math.min(rawDelta, colsPerBeat * 2.5));
+    const rawDelta = hasNext
+      ? rawEvents[i + 1].columnIndex - curr.columnIndex
+      : width - curr.columnIndex;
+
+    let delta: number;
+    if (hasNext) {
+      delta = Math.max(1, rawDelta);
+    } else {
+      const prevDelta =
+        i > 0 ? curr.columnIndex - rawEvents[i - 1].columnIndex : medianGap;
+      const nextStartsImmediately =
+        nextMeasureFirstCol !== null && nextMeasureFirstCol <= marginThreshold;
+      const isModestTrailingPadding = rawDelta <= Math.round(medianGap * 2.2);
+      const hasBigInternalHold = maxInternalGap >= Math.max(6, Math.round(medianGap * 2.5));
+
+      if (isModestTrailingPadding) {
+        // Normal bar/line wrap margin: snap cleanly to the measure's rhythmic pulse
+        // so the last note doesn't drag before the next line's downbeat.
+        delta = Math.max(1, Math.min(rawDelta, Math.max(medianGap, prevDelta)));
+      } else if (nextStartsImmediately && !hasBigInternalHold && rawEvents.length > 1) {
+        // Uniform phrase padded out to a right margin before an immediate continuation
+        delta = Math.max(1, Math.min(colsPerBeat, Math.max(medianGap, prevDelta)));
+      } else {
+        // Genuine held note at the end of a phrase (capped so transitions stay responsive)
+        delta = Math.max(1, Math.min(rawDelta, Math.round(colsPerBeat * 1.5)));
+      }
+    }
     const q = quantizeToSixteenthUnits(delta, colsPerBeat, feel);
 
     const nextNotes = hasNext ? rawEvents[i + 1].notes : [];
@@ -554,15 +597,20 @@ export function compileAsciiToAlphaTex(
 
   if (parsedMeasures.length === 0) return empty;
 
-  const colsPerBeat = estimateGlobalColsPerBeat(parsedMeasures);
+  const { colsPerBeat, medianGap } = estimateGlobalTiming(parsedMeasures);
   const playbackMeasures: PlaybackMeasure[] = [];
   const barToStaffMap: BarStaffMapping[] = [];
   const barStrings: string[] = [];
   let totalBeats = 0;
   let lastTsKey = '4/4';
 
-  for (const pm of parsedMeasures) {
-    const events = buildMeasureEvents(pm, colsPerBeat, feel);
+  for (let pmIdx = 0; pmIdx < parsedMeasures.length; pmIdx++) {
+    const pm = parsedMeasures[pmIdx];
+    const nextMeasureFirstCol =
+      pmIdx + 1 < parsedMeasures.length
+        ? parsedMeasures[pmIdx + 1].rawEvents[0].columnIndex
+        : null;
+    const events = buildMeasureEvents(pm, colsPerBeat, medianGap, nextMeasureFirstCol, feel);
     const bars = partitionMeasureIntoBars(events, pm.width);
 
     for (const bar of bars) {
