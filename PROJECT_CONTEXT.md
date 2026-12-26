@@ -185,8 +185,8 @@ Gamer Tabs/
 ## 8. Current Verification Status
 
 - **Typecheck:** `npm run typecheck` — **0 errors** (`@vgtab/shared`, `@vgtab/api`, `@vgtab/mobile`)
-- **Unit Tests:** `npm test` — **10 test files, 37/37 passing**
-  - `asciiParser.test.ts` (7), `asciiPlayback.test.ts` (4), `difficultyEstimator.test.ts` (3), `ratings.test.ts` (4), `search.test.ts` (5), `asciiPlayback-alphatab.test.ts` (1), `gametabs.test.ts` (5), `nesgametabs.test.ts` (4), `indexer.test.ts` (3), `sample-gp5.test.ts` (1)
+- **Unit Tests:** `npm test` — **10 test files, 38/38 passing**
+  - `asciiParser.test.ts` (7), `asciiPlayback.test.ts` (4), `difficultyEstimator.test.ts` (3), `ratings.test.ts` (4), `search.test.ts` (5), `asciiPlayback-alphatab.test.ts` (1), `gametabs.test.ts` (5), `nesgametabs.test.ts` (4), `indexer.test.ts` (3), `sample-gp5.test.ts` (2)
 - **Android Builds:**
   - Debug APK: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`, 130 MB, API 36 / NDK 27.1 / New Architecture)
   - Standalone Release APK (`arm64-v8a`): `./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/release/app-release.apk`, **27 MB**, JS bundle baked in, debug-signed, no Metro required)
@@ -210,3 +210,4 @@ Gamer Tabs/
 - **2026-12-25 (Auto-Switch Upgrades to Standalone Mode):** Bumped AsyncStorage override key to `vgtab:remote-api-url:v2` so phones upgrading from the pre-standalone APK don't stay stuck on a previously saved PC LAN IP, and added a one-tap **Use On-Device Mode** button on the Offline fallback view.
 - **2026-12-25 (Tab Audio Player — Offline GP + ASCII):** Bundled `sonivox.sf3` (955 KB) + `alphaTab.min.js` + `Bravura.woff2` offline for Web and Android (`plugins/withAlphaTabAssets.js`). Implemented pure-TS `asciiPlayback.ts` compiler (`alphaTex` duration-prefix syntax verified against `AlphaTexImporter` on all 4 fixtures). Enabled full AlphaSynth audio (`WebAudioScriptProcessor` on native WebView) in `GuitarProViewer` and created headless `HiddenSynthBridge` + collapsible Audio Drawer (`Steel`/`Nylon`/`Clean`/`Overdrive`/`Bass`, BPM slider, `Half`/`1×`/`2×` feel, Loop, Metronome, Count-In, Stop) with live active-staff highlight & auto-scroll in `AsciiTabReader`.
 - **2026-12-25 (Android WebView Audio Hang Fix):** Replaced `AlphaTabApi`'s worker-based player (which silently hung on Android `file://` WebViews because Chromium blocks `blob:` Web Workers) with main-thread zero-worker `alphaTab.synth.AlphaSynth` + `AlphaSynthScriptProcessorOutput` + `MidiFileGenerator` (`~10ms` `sonivox.sf3` load!), XHR `status === 0` support, and visible error surfacing in `AsciiTabReader`.
+- **2026-12-25 (GP5 Base64 Fix):** Regenerated `apps/mobile/src/lib/sampleGp5.ts` directly from `apps/api/fixtures/sample-vgm.gp5` (had 24 stray padding bytes causing `reading 'staves'` error in `ModelUtils.consolidate`) and added a byte-for-byte parity regression test in `sample-gp5.test.ts`.
