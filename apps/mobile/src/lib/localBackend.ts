@@ -764,6 +764,8 @@ class LocalMobileBackend {
     q?: string;
     console?: string;
     format?: string;
+    source?: string;
+    game?: string;
     series?: string;
     genre?: string;
     difficulty?: DifficultyTier;
@@ -958,6 +960,12 @@ class LocalMobileBackend {
       : {};
 
     let list = Array.from(this.catalog.values()).filter((tab) => {
+      if (params.source && params.source.toLowerCase() !== 'all') {
+        if (tab.source.toLowerCase() !== params.source.toLowerCase()) return false;
+      }
+      if (params.game && params.game.trim()) {
+        if (!tab.game.toLowerCase().includes(params.game.trim().toLowerCase())) return false;
+      }
       if (params.console && params.console !== 'All') {
         if (tab.console.toLowerCase() !== params.console.toLowerCase()) return false;
       }

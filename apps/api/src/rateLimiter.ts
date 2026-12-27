@@ -17,7 +17,7 @@ const USER_AGENT = 'VGTab/0.1 (Cross-platform VGM Tab Reader MVP; polite-cache)'
  */
 export class HostRateLimiter {
   private readonly lastRequestAt = new Map<string, number>();
-  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly queues = new Map<string, Promise<void>>();
 
   constructor(private readonly minIntervalMs = 1000) {}
 
@@ -37,7 +37,14 @@ export class HostRateLimiter {
         return task();
       });
 
-    this.queues.set(host, next);
+    // Discard the resolved value / rejection so Response objects are never retained in memory
+    this.queues.set(
+      host,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     return next;
   }
 }

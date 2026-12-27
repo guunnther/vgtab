@@ -21,21 +21,29 @@ module.exports = function withAlphaTabAssets(config) {
         'app/src/main/assets/alphatab',
       );
 
-      if (fs.existsSync(distDir)) {
-        fs.mkdirSync(path.join(targetDir, 'font'), { recursive: true });
-        fs.mkdirSync(path.join(targetDir, 'soundfont'), { recursive: true });
-        fs.copyFileSync(
-          path.join(distDir, 'alphaTab.min.js'),
-          path.join(targetDir, 'alphaTab.min.js'),
+      const requiredFiles = [
+        'alphaTab.min.js',
+        'font/Bravura.woff2',
+        'soundfont/sonivox.sf3',
+      ];
+      if (!fs.existsSync(distDir)) {
+        throw new Error(
+          `[withAlphaTabAssets] Missing @coderline/alphatab dist directory at ${distDir}. Run npm install before prebuild.`,
         );
-        fs.copyFileSync(
-          path.join(distDir, 'font/Bravura.woff2'),
-          path.join(targetDir, 'font/Bravura.woff2'),
-        );
-        fs.copyFileSync(
-          path.join(distDir, 'soundfont/sonivox.sf3'),
-          path.join(targetDir, 'soundfont/sonivox.sf3'),
-        );
+      }
+      for (const rel of requiredFiles) {
+        const src = path.join(distDir, rel);
+        if (!fs.existsSync(src)) {
+          throw new Error(
+            `[withAlphaTabAssets] Missing required alphaTab asset: ${src}`,
+          );
+        }
+      }
+
+      fs.mkdirSync(path.join(targetDir, 'font'), { recursive: true });
+      fs.mkdirSync(path.join(targetDir, 'soundfont'), { recursive: true });
+      for (const rel of requiredFiles) {
+        fs.copyFileSync(path.join(distDir, rel), path.join(targetDir, rel));
       }
 
       return mod;

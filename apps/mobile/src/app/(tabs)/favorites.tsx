@@ -2,7 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import {
+  Alert,
   FlatList,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -24,6 +26,25 @@ export default function FavoritesScreen() {
     () => (segment === 'favorites' ? favorites : imports),
     [segment, favorites, imports],
   );
+
+  const confirmDeleteImport = (id: string, songTitle: string) => {
+    if (Platform.OS === 'web') {
+      const ok =
+        typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`Permanently delete "${songTitle}" from your imported library?`)
+          : true;
+      if (ok) void deleteImport(id);
+      return;
+    }
+    Alert.alert(
+      'Delete Imported Tab',
+      `Permanently remove "${songTitle}" from this device?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => void deleteImport(id) },
+      ],
+    );
+  };
 
   const numColumns = width >= 860 ? 2 : 1;
 
@@ -98,7 +119,7 @@ export default function FavoritesScreen() {
               <TabCard
                 tab={item.tab}
                 isFavorite={isFavorite(item.tab.id)}
-                offlineBadge
+                offlineBadge={Boolean(item.tab.rawContent || item.hasLocalBinary)}
                 onPress={() =>
                   router.push({
                     pathname: '/tab/[id]',
@@ -108,7 +129,7 @@ export default function FavoritesScreen() {
                 onToggleFavorite={() => toggleFavorite(item.tab)}
                 onDelete={
                   segment === 'imports'
-                    ? () => deleteImport(item.tab.id)
+                    ? () => confirmDeleteImport(item.tab.id, item.tab.songTitle)
                     : undefined
                 }
               />

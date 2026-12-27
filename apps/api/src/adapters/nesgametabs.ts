@@ -357,7 +357,16 @@ export class NesGameTabsAdapter implements TabSourceAdapter {
   }
 
   async fetchTab(idOrUrl: string): Promise<UnifiedTab | null> {
-    if (idOrUrl.startsWith('http')) {
+    if (idOrUrl.startsWith('http://') || idOrUrl.startsWith('https://')) {
+      try {
+        const parsed = new URL(idOrUrl);
+        const host = parsed.hostname.toLowerCase();
+        if (host !== 'nesgametabs.com' && host !== 'www.nesgametabs.com') {
+          return null;
+        }
+      } catch {
+        return null;
+      }
       const res = await politeFetch(idOrUrl, {}, this.limiter);
       const html = await res.text();
       const $ = cheerio.load(html);

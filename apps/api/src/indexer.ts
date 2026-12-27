@@ -137,9 +137,13 @@ export class CatalogIndexer {
     }
 
     // 2. Sync gametabs.net metadata pages (initial: 1..N; incremental: stop on first page with 0 new tabs)
+    let checkpointLastPage = gtState.pagesIndexed;
+    let checkpointInitialComplete = gtState.initialComplete;
+    let checkpointStartedAt: string | null = null;
     try {
       this.currentSource = this.gameTabs.name;
       const startedAt = new Date().toISOString();
+      checkpointStartedAt = startedAt;
 
       if (expandPages > 0 && gtState.initialComplete) {
         // User explicitly asked to index deeper older pages
@@ -147,42 +151,41 @@ export class CatalogIndexer {
         const endPage = startPage + expandPages - 1;
         this.gametabsPagesDone = gtState.pagesIndexed;
         this.gametabsPagesTarget = endPage;
-        let lastPage = gtState.pagesIndexed;
 
         for (let page = startPage; page <= endPage; page++) {
           this.message = `Indexing gametabs.net page ${page}/${endPage}…`;
           const items = await this.gameTabs.fetchRecentPage(page);
           if (items.length === 0) break;
           addedTotal += this.db.upsertCatalogMetadata(items);
-          lastPage = page;
+          checkpointLastPage = page;
           this.gametabsPagesDone = page;
+          this.db.setSyncState(this.gameTabs.name, {
+            initialComplete: true,
+            lastSyncedAt: startedAt,
+            pagesIndexed: checkpointLastPage,
+          });
         }
-
-        this.db.setSyncState(this.gameTabs.name, {
-          initialComplete: true,
-          lastSyncedAt: startedAt,
-          pagesIndexed: lastPage,
-        });
       } else if (!gtState.initialComplete) {
         // First-time polite bootstrap
         this.gametabsPagesDone = 0;
         this.gametabsPagesTarget = this.initialGameTabsPages;
-        let lastPage = 0;
+        checkpointLastPage = 0;
 
         for (let page = 1; page <= this.initialGameTabsPages; page++) {
           this.message = `Initial index: gametabs.net ${page}/${this.initialGameTabsPages}…`;
           const items = await this.gameTabs.fetchRecentPage(page);
           if (items.length === 0) break;
           addedTotal += this.db.upsertCatalogMetadata(items);
-          lastPage = page;
+          checkpointLastPage = page;
           this.gametabsPagesDone = page;
+          this.db.setSyncState(this.gameTabs.name, {
+            initialComplete: false,
+            lastSyncedAt: startedAt,
+            pagesIndexed: checkpointLastPage,
+          });
         }
 
-        this.db.setSyncState(this.gameTabs.name, {
-          initialComplete: lastPage > 0,
-          lastSyncedAt: startedAt,
-          pagesIndexed: lastPage,
-        });
+        checkpointInitialComplete = checkpointLastPage > 0;
       } else {
         // Subsequent startup: incremental check only — stop as soon as a page has 0 new IDs!
         this.gametabsPagesDone = 0;
@@ -200,16 +203,18 @@ export class CatalogIndexer {
             break;
           }
         }
-
-        this.db.setSyncState(this.gameTabs.name, {
-          initialComplete: true,
-          lastSyncedAt: startedAt,
-          pagesIndexed: gtState.pagesIndexed,
-        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       errors.push(`${this.gameTabs.name}: ${msg}`);
+    } finally {
+      if (checkpointStartedAt) {
+        this.db.setSyncState(this.gameTabs.name, {
+          initialComplete: checkpointInitialComplete || checkpointLastPage >= this.initialGameTabsPages,
+          lastSyncedAt: checkpointStartedAt,
+          pagesIndexed: checkpointLastPage,
+        });
+      }
     }
 
     this.currentSource = null;

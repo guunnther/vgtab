@@ -120,7 +120,12 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.get('/api/tabs/:id', async (c) => {
-    const rawId = decodeURIComponent(c.req.param('id'));
+    let rawId: string;
+    try {
+      rawId = decodeURIComponent(c.req.param('id'));
+    } catch {
+      return c.json({ error: 'Malformed tab id encoding' }, 400);
+    }
     const { tab, warning } = await aggregator.getTab(rawId);
 
     if (!tab) {

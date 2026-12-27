@@ -17,14 +17,22 @@ import { useLibrary } from '@/context/LibraryContext';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { fetchTabDetail, getLocalFixtureBinary } from '@/lib/api';
 import {
-  darkPalette,
   getConsoleBadgeStyle,
   getDifficultyBadgeStyle,
 } from '@/theme/tokens';
 
+function safeDecodeParam(value: string | undefined): string {
+  if (!value) return '';
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export default function TabReaderScreen() {
   const params = useLocalSearchParams<{ id?: string }>();
-  const decodedId = params.id ? decodeURIComponent(params.id) : '';
+  const decodedId = safeDecodeParam(params.id);
   const { isFavorite, toggleFavorite, getOfflineTab, getOfflineBinary } = useLibrary();
   const { palette, isDarkMode } = useReaderPrefs();
 
@@ -45,6 +53,7 @@ export default function TabReaderScreen() {
 
   useEffect(() => {
     let active = true;
+    setLocalBinary(null);
     if (tab && isGuitarProFormat(tab.format)) {
       const embedded = getLocalFixtureBinary(tab.id);
       if (embedded) {
@@ -58,7 +67,7 @@ export default function TabReaderScreen() {
     return () => {
       active = false;
     };
-  }, [tab, getOfflineBinary]);
+  }, [tab?.id, tab?.format, getOfflineBinary]);
 
   const favored = tab ? isFavorite(tab.id) : false;
 
@@ -123,8 +132,8 @@ export default function TabReaderScreen() {
 
           {tab.qualityRating !== null && tab.qualityRating !== undefined ? (
             <View style={styles.qualityPill}>
-              <Ionicons name="star" size={12} color="#FBBF24" />
-              <Text style={styles.qualityText}>
+              <Ionicons name="star" size={12} color={palette.warning} />
+              <Text style={[styles.qualityText, { color: palette.qualityText }]}>
                 {tab.qualityRating.toFixed(1)} / 5 Quality
               </Text>
             </View>
@@ -137,7 +146,7 @@ export default function TabReaderScreen() {
           By {tab.author}
         </Text>
 
-        {tab.sourceUrl ? (
+        {tab.sourceUrl && /^https?:\/\//i.test(tab.sourceUrl) ? (
           <Pressable
             onPress={() => Linking.openURL(tab.sourceUrl).catch(() => undefined)}
             style={styles.sourceLink}
@@ -175,7 +184,7 @@ export default function TabReaderScreen() {
                 <Ionicons
                   name={favored ? 'heart' : 'heart-outline'}
                   size={22}
-                  color={favored ? darkPalette.heart : palette.textSecondary}
+                  color={favored ? palette.heart : palette.textSecondary}
                 />
               </Pressable>
             ) : null,
@@ -191,7 +200,7 @@ export default function TabReaderScreen() {
         </View>
       ) : !tab || error ? (
         <View style={styles.center}>
-          <Ionicons name="alert-circle-outline" size={30} color={darkPalette.warning} />
+          <Ionicons name="alert-circle-outline" size={30} color={palette.warning} />
           <Text style={[styles.errorTitle, { color: palette.text }]}>
             Could not load this tab
           </Text>
@@ -299,7 +308,6 @@ const styles = StyleSheet.create({
   qualityText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#FDE68A',
   },
   attributionRow: {
     flexDirection: 'row',

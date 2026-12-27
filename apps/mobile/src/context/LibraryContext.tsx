@@ -4,10 +4,11 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import type { TabSummary, UnifiedTab } from '@vgtab/shared';
-import { fetchTabDetail } from '@/lib/api';
+import { isGuitarProFormat, type TabSummary, type UnifiedTab } from '@vgtab/shared';
+import { fetchTabDetail, resolveApiAssetUrl } from '@/lib/api';
 import {
   deleteBinaryForTab,
   loadBinaryForTab,
@@ -18,6 +19,39 @@ import {
   saveStoredImports,
   type StoredTabRecord,
 } from '@/lib/storage';
+
+const MAX_REMOTE_GP_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function tryCacheRemoteGpBinary(tab: UnifiedTab): Promise<boolean> {
+  if (!isGuitarProFormat(tab.format) || !tab.fileUrl) return false;
+  const resolved = resolveApiAssetUrl(tab.fileUrl);
+  if (!/^https?:\/\//i.test(resolved)) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch(resolved, { signal: controller.signal });
+    if (!res.ok) return false;
+    const lenHeader = Number(res.headers.get('content-length') ?? 0);
+    if (lenHeader > MAX_REMOTE_GP_BYTES) return false;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_REMOTE_GP_BYTES) return false;
+    return await saveBinaryForTab(tab.id, arrayBufferToBase64(buf));
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 interface LibraryContextValue {
   hydrated: boolean;
@@ -42,11 +76,16 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
   const [importsMap, setImportsMap] = useState<Record<string, StoredTabRecord>>({});
   const [hydrated, setHydrated] = useState(false);
 
+  const favoritesRef = useRef<Record<string, StoredTabRecord>>({});
+  const importsRef = useRef<Record<string, StoredTabRecord>>({});
+
   useEffect(() => {
     let active = true;
     Promise.all([loadStoredFavorites(), loadStoredImports()])
       .then(([favs, imps]) => {
         if (!active) return;
+        favoritesRef.current = favs;
+        importsRef.current = imps;
         setFavoritesMap(favs);
         setImportsMap(imps);
       })
@@ -66,11 +105,16 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
   const toggleFavorite = useCallback(
     async (tabOrSummary: UnifiedTab | TabSummary) => {
       const id = tabOrSummary.id;
-      if (favoritesMap[id]) {
-        const next = { ...favoritesMap };
-        delete next[id];
-        setFavoritesMap(next);
-        await saveStoredFavorites(next);
+      if (favoritesRef.current[id]) {
+        let nextSnapshot: Record<string, StoredTabRecord> = {};
+        setFavoritesMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          favoritesRef.current = next;
+          nextSnapshot = next;
+          return next;
+        });
+        await saveStoredFavorites(nextSnapshot);
         return;
       }
 
@@ -79,7 +123,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
       if (isFullTab(tabOrSummary) && (tabOrSummary.rawContent || tabOrSummary.fileUrl)) {
         fullTab = tabOrSummary;
       } else {
-        const existingImport = importsMap[id];
+        const existingImport = importsRef.current[id];
         if (existingImport) {
           fullTab = existingImport.tab;
         } else {
@@ -98,6 +142,8 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
               tuning: tabOrSummary.tuning,
               format: tabOrSummary.format,
               difficulty: tabOrSummary.difficulty ?? null,
+              difficultyEstimated: tabOrSummary.difficultyEstimated,
+              estimatorVersion: tabOrSummary.estimatorVersion,
               qualityRating: tabOrSummary.qualityRating ?? null,
               rawContent: isFullTab(tabOrSummary) ? tabOrSummary.rawContent : null,
               fileUrl: tabOrSummary.fileUrl,
@@ -106,19 +152,27 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const next = {
-        ...favoritesMap,
-        [id]: {
-          tab: fullTab,
-          savedAt: new Date().toISOString(),
-          isImport: Boolean(importsMap[id]),
-          hasLocalBinary: Boolean(importsMap[id]?.hasLocalBinary),
-        },
+      let hasLocalBinary = Boolean(importsRef.current[id]?.hasLocalBinary);
+      if (!hasLocalBinary && isGuitarProFormat(fullTab.format) && fullTab.fileUrl) {
+        hasLocalBinary = await tryCacheRemoteGpBinary(fullTab);
+      }
+
+      const record: StoredTabRecord = {
+        tab: fullTab,
+        savedAt: new Date().toISOString(),
+        isImport: Boolean(importsRef.current[id]),
+        hasLocalBinary,
       };
-      setFavoritesMap(next);
-      await saveStoredFavorites(next);
+      let nextSnapshot: Record<string, StoredTabRecord> = {};
+      setFavoritesMap((prev) => {
+        const next = { ...prev, [id]: record };
+        favoritesRef.current = next;
+        nextSnapshot = next;
+        return next;
+      });
+      await saveStoredFavorites(nextSnapshot);
     },
-    [favoritesMap, importsMap],
+    [],
   );
 
   const getOfflineTab = useCallback(
@@ -150,34 +204,43 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
         isImport: true,
         hasLocalBinary,
       };
-      const next = {
-        ...importsMap,
-        [tab.id]: record,
-      };
-      setImportsMap(next);
-      await saveStoredImports(next);
+      let nextSnapshot: Record<string, StoredTabRecord> = {};
+      setImportsMap((prev) => {
+        const next = { ...prev, [tab.id]: record };
+        importsRef.current = next;
+        nextSnapshot = next;
+        return next;
+      });
+      await saveStoredImports(nextSnapshot);
     },
-    [importsMap],
+    [],
   );
 
-  const deleteImport = useCallback(
-    async (id: string) => {
-      const nextImports = { ...importsMap };
-      delete nextImports[id];
-      setImportsMap(nextImports);
-      await saveStoredImports(nextImports);
+  const deleteImport = useCallback(async (id: string) => {
+    let nextImportsSnap: Record<string, StoredTabRecord> = {};
+    setImportsMap((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      importsRef.current = next;
+      nextImportsSnap = next;
+      return next;
+    });
+    await saveStoredImports(nextImportsSnap);
 
-      if (favoritesMap[id]?.isImport) {
-        const nextFavs = { ...favoritesMap };
-        delete nextFavs[id];
-        setFavoritesMap(nextFavs);
-        await saveStoredFavorites(nextFavs);
-      }
+    if (favoritesRef.current[id]?.isImport) {
+      let nextFavsSnap: Record<string, StoredTabRecord> = {};
+      setFavoritesMap((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        favoritesRef.current = next;
+        nextFavsSnap = next;
+        return next;
+      });
+      await saveStoredFavorites(nextFavsSnap);
+    }
 
-      await deleteBinaryForTab(id);
-    },
-    [importsMap, favoritesMap],
-  );
+    await deleteBinaryForTab(id);
+  }, []);
 
   const value = useMemo<LibraryContextValue>(
     () => ({

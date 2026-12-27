@@ -18,14 +18,32 @@ const SOURCE_NAME = 'gametabs.net';
 
 function formatTuningLabel(raw: string | undefined): string {
   if (!raw) return 'Standard (E A D G B E)';
-  const cleaned = raw.replace(/\s+/g, '').toUpperCase();
-  if (cleaned === 'EADGBE' || cleaned === 'STANDARD') {
+  const compact = raw.replace(/\s+/g, '');
+  if (compact.toUpperCase() === 'EADGBE' || compact.toUpperCase() === 'STANDARD') {
     return 'Standard (E A D G B E)';
   }
-  if (/^[A-G#b]{6}$/i.test(cleaned)) {
-    return cleaned.split('').join(' ');
+  // Case-sensitive so capital 'B' is parsed as note B, not flat 'b'
+  if (/^([A-Ga-g][#b]?){6}$/.test(compact)) {
+    const tokens = compact.match(/[A-Ga-g][#b]?/g);
+    if (tokens && tokens.length === 6) {
+      return tokens.map((t) => t[0].toUpperCase() + t.slice(1)).join(' ');
+    }
   }
   return raw.trim();
+}
+
+const GAMETABS_SLUG_PATH_RE = /^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_-]*$/i;
+const GAMETABS_GAME_SLUG_RE = /^[a-z0-9][a-z0-9_-]*$/i;
+
+function isAllowedGameTabsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'gametabs.net' || host === 'www.gametabs.net';
+  } catch {
+    return false;
+  }
 }
 
 function slugToTitle(slug: string): string {
@@ -467,6 +485,7 @@ export class GameTabsAdapter implements TabSourceAdapter {
    */
   async fetchTabsByGameSlug(slug: string): Promise<TabSummary[]> {
     const safeSlug = slug.replace(/^\/+|\/+$/g, '');
+    if (!GAMETABS_GAME_SLUG_RE.test(safeSlug)) return [];
     const url = `${BASE_URL}/tabs/${encodeURIComponent(safeSlug)}`;
     const res = await politeFetch(url, {}, this.limiter);
     const html = await res.text();
@@ -494,10 +513,16 @@ export class GameTabsAdapter implements TabSourceAdapter {
 
   async fetchTab(idOrUrl: string): Promise<UnifiedTab | null> {
     let url: string;
-    if (idOrUrl.startsWith('http')) {
+    if (idOrUrl.startsWith('http://') || idOrUrl.startsWith('https://')) {
+      if (!isAllowedGameTabsUrl(idOrUrl)) {
+        return null;
+      }
       url = idOrUrl;
     } else {
       const slugPath = idOrUrl.replace(/^gametabs:/, '');
+      if (!GAMETABS_SLUG_PATH_RE.test(slugPath)) {
+        return null;
+      }
       url = `${BASE_URL}/tabs/${slugPath}`;
     }
 

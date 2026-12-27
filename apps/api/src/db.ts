@@ -42,6 +42,24 @@ interface TabRow {
   expires_at: number;
 }
 
+interface TabSummaryRow {
+  id: string;
+  source: string;
+  source_url: string;
+  game: string;
+  console: string;
+  song_title: string;
+  author: string;
+  tuning: string;
+  format: UnifiedTab['format'];
+  difficulty: number | null;
+  difficulty_estimated: number;
+  estimator_version: number;
+  quality_rating: number | null;
+  file_url: string | null;
+  has_raw: number;
+}
+
 export class TabCacheDB {
   private readonly db: Database.Database;
 
@@ -125,6 +143,8 @@ export class TabCacheDB {
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_difficulty ON tabs(difficulty)');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_quality ON tabs(quality_rating)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_console_nc ON tabs(console COLLATE NOCASE)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_source_nc ON tabs(source COLLATE NOCASE)');
   }
 
   private rowToTab(row: TabRow): UnifiedTab {
@@ -164,16 +184,26 @@ export class TabCacheDB {
         console = excluded.console,
         song_title = excluded.song_title,
         author = excluded.author,
-        tuning = CASE WHEN excluded.tuning != '' THEN excluded.tuning ELSE tabs.tuning END,
+        tuning = CASE
+          WHEN excluded.tuning != '' AND (
+            excluded.raw_content IS NOT NULL
+            OR excluded.tuning != 'Standard (E A D G B E)'
+            OR tabs.tuning = ''
+            OR tabs.tuning = 'Standard (E A D G B E)'
+          ) THEN excluded.tuning
+          ELSE tabs.tuning
+        END,
         format = excluded.format,
         difficulty = CASE
           WHEN excluded.difficulty IS NOT NULL AND excluded.difficulty_estimated = 0 THEN excluded.difficulty
           WHEN tabs.difficulty IS NOT NULL AND tabs.difficulty_estimated = 0 THEN tabs.difficulty
+          WHEN excluded.difficulty IS NOT NULL AND excluded.difficulty_estimated = 1 AND tabs.difficulty_estimated = 1 AND excluded.estimator_version < tabs.estimator_version THEN tabs.difficulty
           ELSE COALESCE(excluded.difficulty, tabs.difficulty)
         END,
         difficulty_estimated = CASE
           WHEN excluded.difficulty IS NOT NULL AND excluded.difficulty_estimated = 0 THEN 0
           WHEN tabs.difficulty IS NOT NULL AND tabs.difficulty_estimated = 0 THEN 0
+          WHEN excluded.difficulty IS NOT NULL AND excluded.difficulty_estimated = 1 AND tabs.difficulty_estimated = 1 AND excluded.estimator_version < tabs.estimator_version THEN tabs.difficulty_estimated
           WHEN excluded.difficulty IS NOT NULL THEN excluded.difficulty_estimated
           ELSE tabs.difficulty_estimated
         END,
@@ -447,12 +477,12 @@ export class TabCacheDB {
     if (params.offlineOnly) {
       where.push("source = 'local-fixtures'");
     } else if (params.source && params.source.toLowerCase() !== 'all') {
-      where.push('LOWER(source) = LOWER(?)');
+      where.push('source = ? COLLATE NOCASE');
       args.push(params.source);
     }
 
     if (params.console && params.console.toLowerCase() !== 'all') {
-      where.push('LOWER(console) = LOWER(?)');
+      where.push('console = ? COLLATE NOCASE');
       args.push(params.console);
     }
 
@@ -461,7 +491,7 @@ export class TabCacheDB {
       if (f === 'gp' || f === 'guitarpro') {
         where.push("format != 'ascii'");
       } else {
-        where.push('LOWER(format) = ?');
+        where.push('format = ? COLLATE NOCASE');
         args.push(f);
       }
     }
@@ -505,7 +535,7 @@ export class TabCacheDB {
     const limit = Math.min(Math.max(params.limit ?? 60, 1), 200);
     const offset = Math.max(params.offset ?? 0, 0);
 
-    const mapRow = (row: TabRow): TabSummary => ({
+    const mapRow = (row: TabSummaryRow): TabSummary => ({
       id: row.id,
       source: row.source,
       sourceUrl: row.source_url,
@@ -520,7 +550,7 @@ export class TabCacheDB {
       estimatorVersion: row.estimator_version ?? 0,
       qualityRating: row.quality_rating ?? null,
       fileUrl: row.file_url,
-      hasContent: Boolean(row.raw_content || (isGuitarProFormat(row.format) && row.file_url)),
+      hasContent: Boolean(row.has_raw || (isGuitarProFormat(row.format) && row.file_url)),
     });
 
     if (!needsTsFilter) {
@@ -531,10 +561,11 @@ export class TabCacheDB {
 
       const rows = this.db
         .prepare(
-          `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url, raw_content
+          `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url,
+                  (raw_content IS NOT NULL AND raw_content != '') AS has_raw
            FROM tabs ${whereSql} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
         )
-        .all(...args, limit, offset) as TabRow[];
+        .all(...args, limit, offset) as TabSummaryRow[];
 
       const tabs = rows.map(mapRow);
       return { tabs, total, hasMore: offset + tabs.length < total };
@@ -543,10 +574,11 @@ export class TabCacheDB {
     // Lenient / fuzzy search & series/genre filters in pure TS
     const candidates = this.db
       .prepare(
-        `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url, raw_content
+        `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url,
+                (raw_content IS NOT NULL AND raw_content != '') AS has_raw
          FROM tabs ${whereSql} ORDER BY ${orderSql}`,
       )
-      .all(...args) as TabRow[];
+      .all(...args) as TabSummaryRow[];
 
     const query = (params.q ?? '').trim();
     const scored: Array<{ tab: TabSummary; score: number }> = [];

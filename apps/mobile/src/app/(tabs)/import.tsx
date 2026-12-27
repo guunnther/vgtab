@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  DIFFICULTY_ESTIMATOR_VERSION,
   estimateAsciiDifficulty,
   isGuitarProFormat,
   normalizeConsole,
@@ -22,6 +23,9 @@ import {
 } from '@vgtab/shared';
 import { useLibrary } from '@/context/LibraryContext';
 import { darkPalette } from '@/theme/tokens';
+
+const MAX_ASCII_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_GP_BYTES = 10 * 1024 * 1024; // 10 MB
 
 function detectFormat(filename: string): TabFormat | null {
   const lower = filename.toLowerCase();
@@ -81,39 +85,69 @@ export default function ImportScreen() {
         return;
       }
 
-      setPickedName(asset.name);
-      setFormat(detected);
+      const isGp = isGuitarProFormat(detected);
+      const maxBytes = isGp ? MAX_GP_BYTES : MAX_ASCII_BYTES;
+      if (typeof asset.size === 'number' && asset.size > maxBytes) {
+        setStatusMsg({
+          type: 'error',
+          text: `File is too large (max ${isGp ? '10 MB' : '2 MB'} for ${isGp ? 'Guitar Pro' : 'ASCII'} files).`,
+        });
+        return;
+      }
 
       const cleanTitle = asset.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-      setSongTitle(cleanTitle);
 
-      if (isGuitarProFormat(detected)) {
+      if (isGp) {
+        let b64: string;
         if (Platform.OS === 'web' && asset.file) {
           const buf = await asset.file.arrayBuffer();
-          setBinaryBase64(arrayBufferToBase64(buf));
+          if (buf.byteLength > MAX_GP_BYTES) {
+            setStatusMsg({ type: 'error', text: 'File is too large (max 10 MB).' });
+            return;
+          }
+          b64 = arrayBufferToBase64(buf);
         } else if (Platform.OS === 'web') {
           const res = await fetch(asset.uri);
           const buf = await res.arrayBuffer();
-          setBinaryBase64(arrayBufferToBase64(buf));
+          if (buf.byteLength > MAX_GP_BYTES) {
+            setStatusMsg({ type: 'error', text: 'File is too large (max 10 MB).' });
+            return;
+          }
+          b64 = arrayBufferToBase64(buf);
         } else {
-          const b64 = await FileSystem.readAsStringAsync(asset.uri, {
+          b64 = await FileSystem.readAsStringAsync(asset.uri, {
             encoding: FileSystem.EncodingType.Base64,
           });
-          setBinaryBase64(b64);
+          if (Math.ceil((b64.length * 3) / 4) > MAX_GP_BYTES) {
+            setStatusMsg({ type: 'error', text: 'File is too large (max 10 MB).' });
+            return;
+          }
         }
+        setPickedName(asset.name);
+        setFormat(detected);
+        setSongTitle(cleanTitle);
+        setBinaryBase64(b64);
         setRawContent(null);
       } else {
+        let txt: string;
         if (Platform.OS === 'web' && asset.file) {
-          setRawContent(await asset.file.text());
+          txt = await asset.file.text();
         } else if (Platform.OS === 'web') {
           const res = await fetch(asset.uri);
-          setRawContent(await res.text());
+          txt = await res.text();
         } else {
-          const txt = await FileSystem.readAsStringAsync(asset.uri, {
+          txt = await FileSystem.readAsStringAsync(asset.uri, {
             encoding: FileSystem.EncodingType.UTF8,
           });
-          setRawContent(txt);
         }
+        if (txt.length > MAX_ASCII_BYTES) {
+          setStatusMsg({ type: 'error', text: 'ASCII tab file is too large (max 2 MB).' });
+          return;
+        }
+        setPickedName(asset.name);
+        setFormat(detected);
+        setSongTitle(cleanTitle);
+        setRawContent(txt);
         setBinaryBase64(null);
       }
     } catch (err) {
@@ -152,12 +186,22 @@ export default function ImportScreen() {
         format,
         difficulty: finalDifficulty,
         difficultyEstimated: difficultyChoice === null && estimated !== null,
+        estimatorVersion:
+          difficultyChoice === null && estimated !== null
+            ? DIFFICULTY_ESTIMATOR_VERSION
+            : undefined,
         qualityRating: null,
         rawContent,
         fileUrl: null,
       };
 
       await importTab(tab, binaryBase64 ?? undefined);
+      setPickedName(null);
+      setRawContent(null);
+      setBinaryBase64(null);
+      setSongTitle('');
+      setGame('');
+      setDifficultyChoice(null);
       setStatusMsg({ type: 'ok', text: `Saved "${tab.songTitle}" to Offline Library.` });
       router.push({
         pathname: '/tab/[id]',
@@ -255,7 +299,7 @@ export default function ImportScreen() {
             (!pickedName || saving) && { opacity: 0.45 },
           ]}
         >
-          <Ionicons name="save-outline" size={18} color="#0B0E14" />
+          <Ionicons name="save-outline" size={18} color={darkPalette.onAccent} />
           <Text style={styles.saveText}>
             {saving ? 'Saving…' : 'Save to Offline Library'}
           </Text>
@@ -386,6 +430,6 @@ const styles = StyleSheet.create({
   saveText: {
     fontSize: 15,
     fontWeight: '800',
-    color: '#0B0E14',
+    color: darkPalette.onAccent,
   },
 });
