@@ -191,13 +191,39 @@ export async function clearCacheAndResync(): Promise<SyncStatusResponse | null> 
   return null;
 }
 
-export async function fetchTabDetail(id: string): Promise<{ tab: UnifiedTab; warning?: string | null }> {
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 10_000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function fetchTabDetail(
+  id: string,
+  options?: { signal?: AbortSignal },
+): Promise<{ tab: UnifiedTab; warning?: string | null }> {
   if (isStandaloneMode()) {
-    return localMobileBackend.getTabDetail(id);
+    return localMobileBackend.getTabDetail(id, options);
   }
 
   const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
-  const res = await fetch(`${base}/api/tabs/${encodeURIComponent(id)}`);
+  const res = await fetchWithTimeout(`${base}/api/tabs/${encodeURIComponent(id)}`, {
+    signal: options?.signal,
+  });
   if (!res.ok) {
     throw new Error(`Tab not found (${res.status})`);
   }

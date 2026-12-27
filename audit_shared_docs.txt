@@ -1,0 +1,3459 @@
+=== FILE: AGENTS.md ===
+   1 | # AI Assistant Instructions — VGTab
+   2 | 
+   3 | Before making changes to this repository, read [`PROJECT_CONTEXT.md`](./PROJECT_CONTEXT.md) to understand the architecture, conventions, file map, and known quirks.
+   4 | 
+   5 | ## Mandatory Documentation Rule
+   6 | **After every code change, bug fix, or new feature:**
+   7 | 1. Update [`PROJECT_CONTEXT.md`](./PROJECT_CONTEXT.md):
+   8 |    - Update the **Implemented Features & Exact Code Locations** table if files, symbols, or behaviors changed.
+   9 |    - Update **Key API Endpoints** / **SQLite Schema** / **Known Quirks** if affected.
+  10 |    - Update **Current Verification Status** with the latest test/typecheck results.
+  11 |    - Append a concise dated bullet to the **Changelog** section.
+  12 | 2. Keep `packages/shared` pure TypeScript with zero DOM or Node-only dependencies.
+  13 | 3. Keep all site-specific HTML parsing isolated inside `apps/api/src/adapters/`.
+  14 | 4. Run `npm run typecheck && npm test` before reporting work complete.
+
+=== FILE: PROJECT_CONTEXT.md ===
+   1 | # VGTab — Project Context & Code Map
+   2 | 
+   3 | > **Living document for developers and AI assistants.**
+   4 | > Read this file before modifying code, and **update the Feature Map, Gotchas, Verification Status, and Changelog after every change or new feature.**
+   5 | 
+   6 | ---
+   7 | 
+   8 | ## 1. Overview
+   9 | 
+  10 | **VGTab** is a cross-platform smartphone app (iOS, Android, and Expo Web preview) that aggregates video game guitar tabs from public VGM tab websites into a single mobile-readable, offline-capable library.
+  11 | 
+  12 | - **Monorepo:** `npm` workspaces (`packages/*`, `apps/*`)
+  13 | - **Backend (`apps/api`):** Hono + plain `better-sqlite3` + Cheerio, running on `http://localhost:8787`
+  14 | - **Mobile/Web (`apps/mobile`):** Expo SDK 54 + TypeScript + Expo Router + TanStack Query + React Context, running on `http://localhost:8081`
+  15 | - **Shared (`packages/shared`):** Zero-dependency pure TypeScript library shared identically by backend and mobile
+  16 | 
+  17 | ---
+  18 | 
+  19 | ## 2. Environment & Key Commands
+  20 | 
+  21 | - **Node.js:** Installed via `nvm` (`v22.24.0`, npm `10.9.9`). In fresh shells:
+  22 |   ```bash
+  23 |   export NVM_DIR="$HOME/.nvm" && . "$NVM_DIR/nvm.sh"
+  24 |   ```
+  25 | - **Run everything:**
+  26 |   - `npm run dev:api` — Start Hono API (`tsx watch src/index.ts`, port `8787`)
+  27 |   - `npm run dev:web` — Start Expo Web preview (`expo start --web --port 8081`)
+  28 |   - `npm run dev:mobile` — Start Expo dev server (iOS / Android)
+  29 |   - `npm test` — Run all Vitest suites across `packages/shared` and `apps/api`
+  30 |   - `npm run typecheck` — Run `tsc --noEmit` across `@vgtab/shared`, `@vgtab/api`, and `@vgtab/mobile`
+  31 |   - `node apps/api/scripts/generate-gp5.mjs` — Regenerate and alphaTab-verify `apps/api/fixtures/sample-vgm.gp5`
+  32 | 
+  33 | ---
+  34 | 
+  35 | ## 3. Repository Structure
+  36 | 
+  37 | ```text
+  38 | Gamer Tabs/
+  39 | ├── AGENTS.md                        # Cross-AI rule: read & update PROJECT_CONTEXT.md
+  40 | ├── PROJECT_CONTEXT.md               # This living document
+  41 | ├── package.json                     # npm workspaces root + scripts
+  42 | ├── tsconfig.base.json               # Shared strict TS config
+  43 | ├── vitest.config.ts                 # Shared Vitest config (@vgtab/shared alias)
+  44 | ├── packages/
+  45 | │   └── shared/src/
+  46 | │       ├── index.ts                 # Barrel exports
+  47 | │       ├── types.ts                 # UnifiedTab, TabSummary, TabFormat, SyncStatusResponse, etc.
+  48 | │       ├── catalog.ts               # CONSOLE_CATALOG (platform IDs/aliases), SERIES_CATALOG, GENRE_CATALOG
+  49 | │       ├── asciiParser.ts           # Pure-TS ASCII parser + barline/barless reflow engine
+  50 | │       ├── asciiPlayback.ts         # Extended ASCII symbol -> alphaTex compiler + event anchors
+  51 | │       ├── ratings.ts               # Difficulty & quality normalization, tiers, labels, sorting
+  52 | │       ├── search.ts                # Lenient/fuzzy search matcher + filterFuzzyGameMatches
+  53 | │       ├── difficultyEstimator.ts   # Pure-TS heuristic difficulty estimator (1.0–5.0)
+  54 | │       └── __tests__/
+  55 | │           ├── asciiParser.test.ts
+  56 | │           ├── asciiPlayback.test.ts
+  57 | │           ├── catalog.test.ts
+  58 | │           ├── difficultyEstimator.test.ts
+  59 | │           ├── ratings.test.ts
+  60 | │           └── search.test.ts
+  61 | ├── apps/
+  62 | │   ├── api/
+  63 | │   │   ├── data/vgtab.sqlite        # Gitignored SQLite cache (auto-created + migrated)
+  64 | │   │   ├── fixtures/sample-vgm.gp5  # Synthetic 4-bar GP5.10 fixture (verified with alphaTab)
+  65 | │   │   ├── scripts/generate-gp5.mjs # Reproducible GP5.10 binary generator + verifier
+  66 | │   │   ├── src/
+  67 | │   │   │   ├── index.ts             # @hono/node-server entry (port 8787)
+  68 | │   │   │   ├── app.ts               # Hono app factory, routes, CORS, startup sync + backfill
+  69 | │   │   │   ├── db.ts                # TabCacheDB (SQLite schema, migrations, queries, sync_state)
+  70 | │   │   │   ├── rateLimiter.ts       # Per-host max 1 req/sec queue + timeout fetch helper
+  71 | │   │   │   ├── indexer.ts           # CatalogIndexer (initial full metadata + incremental sync)
+  72 | │   │   │   ├── aggregator.ts        # TabAggregator (SQLite browse, live search augment, lazy fetchTab)
+  73 | │   │   │   └── adapters/
+  74 | │   │   │       ├── types.ts         # TabSourceAdapter interface
+  75 | │   │   │       ├── gametabs.ts      # gametabs.net HTML parsers + paginated adapter
+  76 | │   │   │       ├── nesgametabs.ts   # nesgametabs.com WP REST + OLGA <pre>/HTML parsers
+  77 | │   │   │       └── localFixtures.ts # 5 offline demo VGM tabs (4 ASCII + 1 .gp5)
+  78 | │   │   └── test/
+  79 | │   │       ├── fixtures/            # Saved HTML snapshots (gametabs & nesgametabs)
+  80 | │   │       ├── gametabs.test.ts
+  81 | │   │       ├── indexer.test.ts
+  82 | │   │       ├── nesgametabs.test.ts
+  83 | │   │       └── sample-gp5.test.ts
+  84 | │   └── mobile/
+  85 | │       ├── app.json                 # Expo SDK 54 config (dark theme, Expo Router)
+  86 | │       ├── metro.config.js          # Monorepo watchFolders + nodeModulesPaths
+  87 | │       ├── babel.config.js
+  88 | │       ├── public/alphatab/         # Local UMD alphaTab.min.js + Bravura fonts (offline web)
+  89 | │       └── src/
+  90 | │           ├── app/
+  91 | │           │   ├── _layout.tsx      # QueryClient, ReaderPrefsProvider, LibraryProvider, Stack
+  92 | │           │   ├── (tabs)/
+  93 | │           │   │   ├── _layout.tsx  # Bottom tab bar (Browse, Favorites, Import)
+  94 | │           │   │   ├── index.tsx    # Browse, Search, Filters, Sort, Sync pill, Load More
+  95 | │           │   │   ├── favorites.tsx# Offline Favorites & Imported tabs
+  96 | │           │   │   └── import.tsx   # Local file import (.txt/.tab/.gp3/.gp4/.gp5/.gpx/.gp)
+  97 | │           │   └── tab/[id].tsx     # Unified Reader route (ASCII or Guitar Pro)
+  98 | │           ├── components/
+  99 | │           │   ├── TabCard.tsx      # Card UI (console/format/offline/difficulty/quality badges)
+ 100 | │           │   ├── FilterChips.tsx  # Horizontal chip strip
+ 101 | │           │   ├── FilterSheetModal.tsx # Slide-up Filters & Sort bottom sheet
+ 102 | │           │   ├── DiscoveryCards.tsx   # Systems, Series & Genres responsive grids
+ 103 | │           │   ├── AsciiTabReader.tsx      # Reflow reader, A-/A+, Auto-Scroll, Awake, Theme
+ 104 | │           │   ├── GuitarProViewer.tsx     # Type surface / fallback re-export
+ 105 | │           │   ├── GuitarProViewer.native.tsx # Inline HTML WebView alphaTab (Android-safe)
+ 106 | │           │   └── GuitarProViewer.web.tsx    # Local UMD alphaTab SVG viewer (zero import.meta)
+ 107 | │           ├── context/
+ 108 | │           │   ├── LibraryContext.tsx      # Persistent favorites + imported tabs
+ 109 | │           │   └── ReaderPrefsContext.tsx  # Font size, dark/light, keepAwake, scroll speed
+ 110 | │           ├── lib/
+ 111 | │           │   ├── api.ts           # Typed API client (EXPO_PUBLIC_API_URL / localhost / 10.0.2.2)
+ 112 | │           │   ├── storage.ts       # AsyncStorage + FileSystem/legacy (native) / IndexedDB (web)
+ 113 | │           │   ├── useSmoothPlayback.ts # 60fps requestAnimationFrame cursor/progress interpolator
+ 114 | │           │   └── alphatabHtml.ts  # Self-contained inline HTML builder for native WebView
+ 115 | │           └── theme/
+ 116 | │               └── tokens.ts        # Dark/light palettes, monospace font stack, badge styles
+ 117 | ```
+ 118 | 
+ 119 | ---
+ 120 | 
+ 121 | ## 4. Implemented Features & Exact Code Locations
+ 122 | 
+ 123 | | Feature | Key Symbols / Behavior | Locations |
+ 124 | |---|---|---|
+ 125 | | **Unified Tab Schema** | `UnifiedTab`, `TabSummary`, `TabFormat`, `GameSummary`, `ConsoleSummary`, `SyncStatusResponse`, `normalizeConsole()` | `packages/shared/src/types.ts` |
+ 126 | | **ASCII Tab Parser & Mobile Reflow** | `parseAsciiTab()` (labeled 4–8 string + **unlabeled 4–8 line** staves incl. mandolin/bass/ukulele, CRLF/tab norm, prose separation), `reflowStaffWithRanges()` / `reflowStaff()` (splits at barlines or safe non-note boundaries preserving alignment and returning exact original-to-rendered column maps), `formatStaffBlock()`, `calculateMaxCharsPerLine()` (0.62 ratio) | `packages/shared/src/asciiParser.ts` |
+ 127 | | **Difficulty & Quality Normalization** | `normalizeDifficulty()` (`1–5` floats, `x/5`, `x/10`, words, stars), `normalizeQualityRating()`, `getDifficultyTier()` (`Beginner`/`Intermediate`/`Advanced`), `getDifficultyLabel()`, `getDifficultyRangeForTier()`, `sortTabs()` (nulls always last) | `packages/shared/src/ratings.ts` |
+ 128 | | **Estimated Difficulty (v2 Heuristic + Background Queue)** | `DIFFICULTY_ESTIMATOR_VERSION = 2`; `estimateAsciiDifficulty()` / `estimateAsciiDifficultyDetails()` — parses staves only (now incl. unlabeled 4–8 string mandolin/bass tabs), uses **active non-empty measure density + p90** (no sparse bar-width dilution), case-insensitive technique markers (dead notes tracked separately), and convex `1.0–5.0` scaling matching community ratings. `estimator_version` column & startup backfill recompute stale estimates without ever touching community votes. Polite abortable `ratingQueue.ts` auto-estimates up to 15 unrated visible ASCII search results (≤ 1 req/sec, cached forever) with `Estimating X/Y…` status pill. | `packages/shared/src/difficultyEstimator.ts`, `apps/api/src/db.ts`, `apps/api/src/aggregator.ts`, `apps/mobile/src/lib/localBackend.ts`, `apps/mobile/src/lib/ratingQueue.ts`, `apps/mobile/src/app/(tabs)/index.tsx`, `apps/mobile/src/components/TabCard.tsx` |
+ 129 | | **Lenient & Fuzzy Search** | `normalizeSearchText()` (strips apostrophes, smart quotes, accents, punctuation), `damerauLevenshtein()` (supports transpositions), `scoreSearchMatch()` (handles `"majoras mask"` → `"Majora's Mask"`, `"pokemon ruby"` → `"Pokémon Ruby"`, typos like `"majroas"`, reordered/merged words). Ranks by relevance when `sort === 'default'`. | `packages/shared/src/search.ts`, `apps/api/src/db.ts` (`queryCatalog`) |
+ 130 | | **Pluggable Source Adapters & Rate Limiting** | `TabSourceAdapter` interface (`name`, `search`, `listGames`, `fetchTab`); `HostRateLimiter` / `politeFetch()` enforcing ≤ **1 req/sec per host** with 10s abort timeout and descriptive `User-Agent`. | `apps/api/src/adapters/types.ts`, `apps/api/src/rateLimiter.ts` |
+ 131 | | **`gametabs.net` Adapter** | Parses `/tabs?search=` & `/recent-tabs?page=N` (parent `<a href="/tabs/...">` wrapper, `Tabber: @name`, italic console span, `.tab-rating-pips` difficulty & quality titles); fetches up to 2 search pages (60 hits). Detail parser strips `<span class="tab-print-break">`, handles downloadable GP files without `<pre>`, reads authoritative `"average_difficulty_rating"` / `"average_quality_rating"` JSON (treats JSON `null` as authoritative; ignores `.how-ratings-work-dialog-example`). | `apps/api/src/adapters/gametabs.ts` |
+ 132 | | **`nesgametabs.com` Adapter** | Uses WP REST API (`wp-json/wp/v2/posts` & `/categories`, 95 tabs total). `fetchCatalog(afterIso?)` fetches all 95 in 1 call initially, or only newer posts incrementally. Parses `<pre>` OLGA headers (`Game:`, `Song:`, `Capo`, optional `Difficulty:`/`Quality:`), decodes HTML entities, includes archive HTML fallback. | `apps/api/src/adapters/nesgametabs.ts` |
+ 133 | | **Local Offline Fixtures** | 5 seeded demo tabs: *Gerudo Valley* (N64, ASCII, 4.0/4.8), *Stickerbush Symphony* (SNES, ASCII, 2.5/4.6), *Bloody Tears* (NES, ASCII, 3.5/4.4), *Green Hill Zone* (Genesis, ASCII, 2.0/4.2), *Hyrule Overworld (GP5 Demo)* (SNES, `gp5`, 1.5/4.5 → `/api/fixtures/sample-vgm.gp5`). | `apps/api/src/adapters/localFixtures.ts`, `apps/api/fixtures/sample-vgm.gp5`, `apps/api/scripts/generate-gp5.mjs` |
+ 134 | | **Metadata-First Incremental Indexer** | Non-blocking background sync on API startup. **Initial run:** all 95 `nesgametabs.com` tabs (1 call) + 20 pages of `gametabs.net` `/recent-tabs` (~380–600 tabs). **Subsequent runs:** `after=` check on `nesgametabs.com` + `/recent-tabs` early-stop on first page with 0 new IDs (usually 1 request). Never overwrites cached `raw_content`. Supports manual expand via `POST /api/sync { expandPages }`. | `apps/api/src/indexer.ts`, `apps/api/src/db.ts` (`sync_state`, `upsertCatalogMetadata`) |
+ 135 | | **SQLite Cache & Query Engine** | Plain `better-sqlite3` (WAL mode) with safe `PRAGMA table_info` forward migrations. Tables: `tabs` (with `difficulty`, `difficulty_estimated`, `quality_rating`), `search_cache`, `games_cache`, `sync_state`. Instant filtering (console, format, game, source, difficulty tier/range), sorting (`difficulty_asc`, `difficulty_desc`, `quality_desc`, nulls last), and pagination (`limit`/`offset`/`hasMore`). | `apps/api/src/db.ts` |
+ 136 | | **API Server & Routes** | Hono + CORS (`GET`, `POST`, `OPTIONS`), binds `0.0.0.0:8787` (`HOST`/`PORT` env override): `/health`, `/api/tabs`, `/api/tabs/:id`, `/api/games`, `/api/consoles`, `/api/sync/status`, `/api/sync`, `/api/fixtures/:filename` (path-traversal guarded). | `apps/api/src/app.ts`, `apps/api/src/aggregator.ts`, `apps/api/src/index.ts` |
+ 137 | | **Android Safe Area & Edge-to-Edge** | Root `<SafeAreaProvider>` in `_layout.tsx`; `SafeAreaView` from `react-native-safe-area-context` (`edges={['top', 'left', 'right']}`) on Browse, Favorites, and Import; `useSafeAreaInsets().bottom` applied to bottom tab bar, `AsciiTabReader` toolbar, and `GuitarProViewer.native` toolbar so content never cuts into the status bar or gesture home bar. | `apps/mobile/src/app/_layout.tsx`, `apps/mobile/src/app/(tabs)/_layout.tsx`, `index.tsx`, `favorites.tsx`, `import.tsx`, `AsciiTabReader.tsx`, `GuitarProViewer.native.tsx` |
+ 138 | | **Standalone On-Device Backend (Android/iOS)** | Runs natively inside the mobile app with **zero PC server required**: pure-TS `gametabs.net` & `nesgametabs.com` parsers (no Cheerio/Node), ≤ 1 req/sec per-host rate limiter, persistent disk cache via `expo-file-system/legacy` (`documentDirectory/vgtab-cache/catalog.json`, `sync-state.json`, `tabs/<id>.json`), initial index (95 NES + 12 pages ≈ 360 gametabs), incremental startup checks (`after=` + early-stop), fuzzy search & auto-estimated difficulty via `@vgtab/shared`, and embedded base64 `sample-vgm.gp5`. Expo Web stays in remote API mode (CORS). Settings modal shows active mode, optional PC URL override, and **Clear Cache & Re-index**. | `apps/mobile/src/lib/localBackend.ts`, `apps/mobile/src/lib/sampleGp5.ts`, `apps/mobile/src/lib/api.ts`, `apps/mobile/src/app/(tabs)/index.tsx`, `apps/mobile/src/app/tab/[id].tsx` |
+ 139 | | **ASCII & Guitar Pro Audio Player (Offline)** | Unified `alphaTab` AlphaSynth + bundled offline `sonivox.sf3` (**955 KB**) powering **both** Guitar Pro files and ASCII `.txt` tabs with zero PC server required. Pure-TS `asciiPlayback.ts` parses full measures before timing, estimates global `colsPerBeat` from median inter-note spacing, quantizes exact sixteenth-note durations with dotted notation (`{d}`), partitions long barless measures at event boundaries, emits exact reduced `\ts num denom` (`denom >= 4`, numerator `<= 32`) so bars never overflow or collide across barlines, guards `{h}`/`{p}` to same-string/same-bar neighbors, fixes `feel` (`half`/`normal`/`double`), and builds `barToStaffMap` (`{ staffIndex, measureIndex, startCol, endCol }`). Voices: `Steel` (25, default), `Nylon` (24), `Clean` (27), `Overdrive` (29), `Bass` (33). Features: Play/Pause, Stop, **60fps smooth sliding progress bar & scrubbable seek slider**, **sliding vertical ASCII playhead + played-region sweep + top measure progress strip**, per-chunk auto-scroll, BPM/tempo slider, `Half`/`1×`/`2×` feel chips, Loop, Metronome, Count-In (`1-4`), and collapsible audio drawer in `AsciiTabReader`. Android WebView uses main-thread zero-worker `AlphaSynth` + `AlphaSynthScriptProcessorOutput` + bundled `file:///android_asset/alphatab/` assets copied by `plugins/withAlphaTabAssets.js`. | `packages/shared/src/asciiPlayback.ts`, `apps/mobile/plugins/withAlphaTabAssets.js`, `apps/mobile/src/lib/alphatabHtml.ts`, `apps/mobile/src/lib/useSmoothPlayback.ts`, `apps/mobile/src/components/HiddenSynthBridge.{tsx,native.tsx,web.tsx}`, `apps/mobile/src/components/GuitarProViewer.{native,web}.tsx`, `apps/mobile/src/components/AsciiTabReader.tsx` |
+ 140 | | **Android Build & LAN Server Settings** | `android` git branch configured with `expo-build-properties` (`usesCleartextTraffic: true`), `plugins/withFoldableConfigChanges.js`, `plugins/withAlphaTabAssets.js`, pinned `expo-font@~14.0.12`, optional runtime remote API URL override persisted in `AsyncStorage`. Native project generated via `expo prebuild --platform android`; standalone `arm64-v8a` release APK built with Gradle 8.14.3 / SDK 36 / NDK 27.1. | `apps/mobile/app.json`, `apps/mobile/plugins/`, `apps/mobile/src/lib/api.ts`, `apps/mobile/src/app/(tabs)/index.tsx`, `apps/api/src/index.ts` |
+ 141 | | **Browse, Search, Filter & Sort UI** | Warm amber/retro default theme (`#120F0C` / `#F59E0B`), custom retro cartridge+pixel-guitar icon, debounced fuzzy search (song/game/system/typos via `/api/games/?search=` + console aliases), compact **Segmented Tabs** (`All Tabs`, `Series`, `Systems`, `Genres`), slim **`Filters (N)` bottom-sheet modal** + removable active chips, **all 26 systems visible on launch** with on-demand live fetch, 22 franchise **Series** cards, 8 **Genre** tiles, live sync pill, `Load More` pagination, and responsive grid/list layout. | `packages/shared/src/catalog.ts`, `apps/mobile/src/app/(tabs)/index.tsx`, `apps/mobile/src/components/FilterSheetModal.tsx`, `apps/mobile/src/components/DiscoveryCards.tsx`, `apps/mobile/src/theme/tokens.ts`, `apps/mobile/assets/` |
+ 142 | | **Difficulty & Quality Badges** | Color-coded difficulty pills (`Beginner` green, `Intermediate` amber, `Advanced` red) + gold `★` quality pill. **Estimated difficulties** render with a **dashed border** and `~X.X ... (Est.)` label to clearly distinguish from community votes. | `apps/mobile/src/components/TabCard.tsx`, `apps/mobile/src/app/tab/[id].tsx`, `apps/mobile/src/theme/tokens.ts` |
+ 143 | | **ASCII Tab Reader** | Dynamic `onLayout` reflow recalculating `maxCharsPerLine` on width/font changes, monospace rendering, `A−`/`A+` font size (`9–22px`), smooth `requestAnimationFrame` Auto-Scroll with Play/Pause + speed slider, `expo-keep-awake` toggle (guarded on web), dark/light toggle, author + tuning + clickable source link. | `apps/mobile/src/components/AsciiTabReader.tsx`, `apps/mobile/src/context/ReaderPrefsContext.tsx` |
+ 144 | | **Guitar Pro Reader (`alphaTab`)** | Platform-split: **Native** uses `react-native-webview` with inline `source={{ html }}` (Android-safe, no local asset path breaks); **Web** dynamically loads local UMD `/alphatab/alphaTab.min.js` + Bravura fonts (zero Metro `import.meta` errors, works offline), responsive SVG scaling (`0.65` `< 500px`, `0.92` desktop), theme support, Play/Pause & Tempo slider UI. | `apps/mobile/src/components/GuitarProViewer.native.tsx`, `apps/mobile/src/components/GuitarProViewer.web.tsx`, `apps/mobile/src/lib/alphatabHtml.ts`, `apps/mobile/public/alphatab/` |
+ 145 | | **Offline Favorites & Local File Import** | Favorites persist full `UnifiedTab` content locally; Imports accept `.txt`, `.tab`, `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp` with optional 1–5 difficulty selector (auto-estimates ASCII when left `None`). Binary files stored via `expo-file-system/legacy` (native) or IndexedDB (web). | `apps/mobile/src/app/(tabs)/favorites.tsx`, `apps/mobile/src/app/(tabs)/import.tsx`, `apps/mobile/src/context/LibraryContext.tsx`, `apps/mobile/src/lib/storage.ts` |
+ 146 | 
+ 147 | ---
+ 148 | 
+ 149 | ## 5. Key API Endpoints
+ 150 | 
+ 151 | - `GET /health` — Server status, registered adapters, cached tab count
+ 152 | - `GET /api/tabs?q=&console=&format=&game=&source=&difficulty=&minDifficulty=&maxDifficulty=&sort=&limit=&offset=&offline=`
+ 153 |   - `difficulty`: `All | Beginner | Intermediate | Advanced`
+ 154 |   - `sort`: `default | difficulty_asc | difficulty_desc | quality_desc`
+ 155 |   - Returns `{ tabs, total, hasMore, warnings, sources }`
+ 156 | - `GET /api/tabs/:id` — Lazy-fetches full tab if not yet cached, runs `estimateAsciiDifficulty()` when unrated, persists in SQLite
+ 157 | - `GET /api/games?console=&q=` — Aggregated game index
+ 158 | - `GET /api/consoles` — Distinct console counts from SQLite
+ 159 | - `GET /api/sync/status` — `{ state, mode, totalIndexed, currentSource, message, sources[] }`
+ 160 | - `POST /api/sync` — Triggers incremental sync (`{ expandPages?: number }` to index deeper `gametabs.net` pages)
+ 161 | - `GET /api/fixtures/:filename` — Serves whitelisted files from `apps/api/fixtures/`
+ 162 | 
+ 163 | ---
+ 164 | 
+ 165 | ## 6. SQLite Schema (`apps/api/data/vgtab.sqlite`)
+ 166 | 
+ 167 | - **`tabs`:** `id PK, source, source_url, game, console, song_title, author, tuning, format, difficulty REAL, difficulty_estimated INTEGER (0|1), estimator_version INTEGER (default 0), quality_rating REAL, raw_content TEXT, file_url TEXT, fetched_at INTEGER, expires_at INTEGER`
+ 168 |   - Indexes on `console`, `format`, `source`, `difficulty`, `quality_rating`
+ 169 | - **`search_cache`:** `cache_key PK, results_json, fetched_at, expires_at` (currently using `search_v3:` key prefix)
+ 170 | - **`games_cache`:** `source PK, games_json, fetched_at, expires_at`
+ 171 | - **`sync_state`:** `source PK, initial_complete INTEGER, last_synced_at TEXT, pages_indexed INTEGER, updated_at INTEGER`
+ 172 | 
+ 173 | ---
+ 174 | 
+ 175 | ## 7. Known Quirks & Design Constraints
+ 176 | 
+ 177 | - **Expo SDK 54 `expo-file-system`:** Classic API (`documentDirectory`, `EncodingType`, `readAsStringAsync`) lives in `expo-file-system/legacy`.
+ 178 | - **Expo Web + `alphaTab`:** Never `import('@coderline/alphatab')` directly in Metro web bundles (triggers `Cannot use 'import.meta' outside a module`). Always use the local UMD script in `apps/mobile/public/alphatab/alphaTab.min.js`.
+ 179 | - **Android WebView + `alphaTab` Audio:** Never rely on `AlphaTabApi`'s built-in `enablePlayer: true` inside Android `file://` WebViews — it spawns a `blob:` Web Worker that Chromium blocks (causing `playerReady` to hang forever). Always run `alphaTab.synth.AlphaSynth` + `AlphaSynthScriptProcessorOutput` + `MidiFileGenerator` directly on the main thread (`alphatabHtml.ts`), loading `file:///android_asset/alphatab/soundfont/sonivox.sf3` via XHR (`status === 200 || status === 0`).
+ 180 | - **`gametabs.net` HTML traps (already handled):**
+ 181 |   - Search cards wrap `<div class="results-list-item">` **inside** `<a href="/tabs/...">` (parent anchor, not child).
+ 182 |   - Detail pages include `.how-ratings-work-dialog-example` with a hardcoded `"4.5 average difficulty rating"` preview — **never** read rating pips inside `.dialog` or when embedded JSON explicitly says `null`.
+ 183 |   - Most older `gametabs.net` tabs genuinely have `num_ratings_difficulty: 0` (which is why our estimator exists!).
+ 184 | - **Expo Web Audio Playback for GP files:** Visual SVG tablature renders completely offline on web (`enablePlayer: false` for now to avoid SoundFont errors). Native WebView configures remote `sonivox.sf2`.
+ 185 | - **Bottom Tab Bar Labels (Web):** `tabBarItemStyle: { height: 46 }` currently renders clean icon-only tabs on Expo Web to avoid bottom clipping; adjust if text labels are desired alongside icons.
+ 186 | - **Android Autolinking (`expo-font`):** Do not let npm hoist `expo-font@58.x` — Expo SDK 54 requires `expo-font@~14.0.12` (`apps/mobile/package.json`) or Gradle fails in `settings.gradle` with missing `Publication.version`.
+ 187 | - **Android Build Environment:** Set `ANDROID_HOME="$HOME/Android/Sdk"`, `JAVA_HOME="$HOME/.local/opt/jdk-17"`, and `apps/mobile/android/local.properties` (`sdk.dir=/home/gunther/Android/Sdk`). Generated `apps/mobile/android/` and `*.apk`/`*.aab` are gitignored.
+ 188 | - **No unauthorized scraping:** Do not scrape Cloudflare/paywall-gated sites (Ultimate Guitar, Songsterr, Patreon). Keep all site-specific HTML parsing isolated in `apps/api/src/adapters/`.
+ 189 | 
+ 190 | ---
+ 191 | 
+ 192 | ## 8. Current Verification Status
+ 193 | 
+ 194 | - **Typecheck:** `npm run typecheck` — **0 errors** (`@vgtab/shared`, `@vgtab/api`, `@vgtab/mobile`)
+ 195 | - **Unit Tests:** `npm test` — **11 test files, 50/50 passing**
+ 196 |   - `asciiParser.test.ts` (9), `asciiPlayback.test.ts` (4), `catalog.test.ts` (4), `difficultyEstimator.test.ts` (4), `ratings.test.ts` (4), `search.test.ts` (5), `asciiPlayback-alphatab.test.ts` (5), `gametabs.test.ts` (5), `nesgametabs.test.ts` (4), `indexer.test.ts` (4), `sample-gp5.test.ts` (2)
+ 197 | - **Android Builds:**
+ 198 |   - Debug APK: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`, 130 MB, API 36 / NDK 27.1 / New Architecture)
+ 199 |   - Standalone Release APK (`arm64-v8a`): `./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a` — **BUILD SUCCESSFUL** (`apps/mobile/android/app/build/outputs/apk/release/app-release.apk`, **27 MB**, JS bundle baked in, debug-signed, no Metro required)
+ 200 | - **Live Browser Verification (`/browser`):** Verified at `390×844` mobile & `1280×800` desktop (Browse, Search, Filter/Sort chips, ASCII dynamic reflow `41→36 cols`, Auto-Scroll, Favorites reload persistence, `alphaTab` GP5 SVG render, live ratings) with **0 console errors**, **0 failed requests**, and **0 horizontal overflow**.
+ 201 | 
+ 202 | ---
+ 203 | 
+ 204 | ## 9. Changelog
+ 205 | 
+ 206 | - **2026-12-25 (Initial MVP):** Scaffolded monorepo (`packages/shared`, `apps/api`, `apps/mobile`), pure-TS `asciiParser.ts`, Hono + `better-sqlite3` API, rate-limited `gametabs.net` / `nesgametabs.com` / `local-fixtures` adapters, synthetic verified `sample-vgm.gp5`, Expo Router app with ASCII Reader & platform-split `alphaTab` Guitar Pro Reader (Android-safe inline HTML + offline web UMD bundle), offline Favorites, and Local File Import.
+ 207 | - **2026-12-25 (Difficulty & Quality Ratings):** Added `ratings.ts` (`1.0–5.0` normalization, tiers, labels, nulls-last sorting), SQLite columns `difficulty` & `quality_rating` with safe migrations, adapter parsing, API filter/sort params, Browse filter/sort chips, card & reader badges, and optional Import difficulty picker.
+ 208 | - **2026-12-25 (Metadata-First Incremental Indexing):** Added `CatalogIndexer` (`indexer.ts`), `sync_state` table, `GET /api/sync/status`, `POST /api/sync`, full SQLite `queryCatalog()` + `hasMore` pagination, initial sync of all 95 `nesgametabs.com` tabs + 20 `gametabs.net` pages (482+ indexed tabs), incremental early-stop checks on subsequent startups, live sync status pill, and `Load More` UI.
+ 209 | - **2026-12-25 (Lenient & Fuzzy Search):** Added `search.ts` (accent/apostrophe/punctuation normalization + Damerau-Levenshtein typo tolerance + relevance ranking) wired into `db.queryCatalog()`. Fixes `"majoras mask"` → `"Majora's Mask"`, `"pokemon ruby"` → `"Pokémon Ruby"`, transpositions, and reordered words.
+ 210 | - **2026-12-25 (gametabs `4.5` Bug Fix & Deeper Search):** Fixed `parseGameTabsTabHtml()` ignoring `.how-ratings-work-dialog-example`'s hardcoded `4.5` difficulty preview and treating JSON `null` as authoritative; cleaned 8 corrupted SQLite rows; expanded live `gametabs.net` search from 1 page (30) to 2 pages (60).
+ 211 | - **2026-12-25 (Estimated Difficulty):** Added `difficultyEstimator.ts` (dual fingerstyle/lead heuristic scoring `1.0–5.0`), `difficultyEstimated` flag & SQLite `difficulty_estimated` column, startup backfill for cached tabs, automatic estimation on lazy `fetchTab()` and `.txt` imports, and dashed `~X.X (Est.)` badges in the UI.
+ 212 | - **2026-12-25 (Docs):** Created `PROJECT_CONTEXT.md` and `AGENTS.md` for persistent multi-AI context tracking.
+ 213 | - **2026-12-25 (Android Branch & Debug APK):** Initialized git (`main`), created `android` branch, bound API server to `0.0.0.0:8787`, added `expo-build-properties` (`usesCleartextTraffic: true`), pinned `expo-font@~14.0.12` (fixed autolinking `Publication.version` error), added in-app configurable LAN API Server URL modal (`AsyncStorage`), generated native Android project via `expo prebuild --platform android`, and built `app-debug.apk` (130 MB, SDK 36 / NDK 27.1).
+ 214 | - **2026-12-25 (Standalone Android Release APK):** Built slim standalone `arm64-v8a` release APK (`app-release.apk`, 27 MB, JS bundle embedded, no Metro required) and delivered wirelessly to Galaxy Z Fold8 via KDE Connect.
+ 215 | - **2026-12-25 (Android Safe Areas & On-Device Backend):** Wrapped root in `SafeAreaProvider` and switched all screens/toolbars to `react-native-safe-area-context` (`edges` + `useSafeAreaInsets().bottom`) to fix status bar & gesture home bar overlap on edge-to-edge Android. Added `localBackend.ts` + embedded `sampleGp5.ts` so native Android/iOS runs completely standalone with persistent disk caching (`vgtab-cache/`), incremental background sync, pure-TS source parsers, fuzzy search, and estimated difficulty (Expo Web continues using `apps/api`). Added `Clear Cache & Re-index` to the settings modal.
+ 216 | - **2026-12-25 (Foldable State Preservation):** Added `plugins/withFoldableConfigChanges.js` adding `smallestScreenSize|density|fontScale|layoutDirection` to `MainActivity` `android:configChanges` so folding/unfolding (e.g. Galaxy Z Fold8) preserves the active tab/screen and reflows live instead of restarting the Activity.
+ 217 | - **2026-12-25 (Auto-Switch Upgrades to Standalone Mode):** Bumped AsyncStorage override key to `vgtab:remote-api-url:v2` so phones upgrading from the pre-standalone APK don't stay stuck on a previously saved PC LAN IP, and added a one-tap **Use On-Device Mode** button on the Offline fallback view.
+ 218 | - **2026-12-25 (Tab Audio Player — Offline GP + ASCII):** Bundled `sonivox.sf3` (955 KB) + `alphaTab.min.js` + `Bravura.woff2` offline for Web and Android (`plugins/withAlphaTabAssets.js`). Implemented pure-TS `asciiPlayback.ts` compiler (`alphaTex` duration-prefix syntax verified against `AlphaTexImporter` on all 4 fixtures). Enabled full AlphaSynth audio (`WebAudioScriptProcessor` on native WebView) in `GuitarProViewer` and created headless `HiddenSynthBridge` + collapsible Audio Drawer (`Steel`/`Nylon`/`Clean`/`Overdrive`/`Bass`, BPM slider, `Half`/`1×`/`2×` feel, Loop, Metronome, Count-In, Stop) with live active-staff highlight & auto-scroll in `AsciiTabReader`.
+ 219 | - **2026-12-25 (Android WebView Audio Hang Fix):** Replaced `AlphaTabApi`'s worker-based player (which silently hung on Android `file://` WebViews because Chromium blocks `blob:` Web Workers) with main-thread zero-worker `alphaTab.synth.AlphaSynth` + `AlphaSynthScriptProcessorOutput` + `MidiFileGenerator` (`~10ms` `sonivox.sf3` load!), XHR `status === 0` support, and visible error surfacing in `AsciiTabReader`.
+ 220 | - **2026-12-25 (GP5 Base64 Fix):** Regenerated `apps/mobile/src/lib/sampleGp5.ts` directly from `apps/api/fixtures/sample-vgm.gp5` (had 24 stray padding bytes causing `reading 'staves'` error in `ModelUtils.consolidate`) and added a byte-for-byte parity regression test in `sample-gp5.test.ts`.
+ 221 | - **2026-12-25 (Sliding Synced Progress Bar & ASCII Playhead):** Added `reflowStaffWithRanges()` in `asciiParser.ts` and `startCol`/`endCol` ranges in `asciiPlayback.ts` `barToStaffMap`. Upgraded `alphatabHtml.ts` & `HiddenSynthBridge` to emit 50ms-throttled `barIndex`, `barProgress`, `barDurationMs`, `playbackSpeed`, and `totalBars` plus `seekTime`. Added shared 60fps `useSmoothPlayback.ts` hook driving a scrubbable song progress slider, always-visible 3px toolbar progress edge bar in both `AsciiTabReader` and `GuitarProViewer.{native,web}`, plus a sliding vertical playhead line, played-region sweep, top measure progress bar, and per-chunk auto-scroll across reflowed ASCII staves.
+ 222 | - **2026-12-25 (Fix Overlapping/Skipped ASCII Audio Notes & Timing):** Fixed three compounding bugs in `asciiPlayback.ts` caught on *Zelda Medley*: (1) stopped pre-slicing long barless measures at 16 columns before timing analysis, (2) switched to exact sixteenth-unit durations with dotted alphaTex (`{d}`) + exact per-bar `\ts num denom` (`denom >= 4`, numerator `<= 32`) so bars never overflow `4/4` and collide beats simultaneously onto the next bar's downbeat, and (3) added global median-gap `colsPerBeat` scaling, same-string/same-bar `{h}`/`{p}` guards, and fixed inverted `feel` (`half`/`double`) divisor math. Added Zelda medley MIDI zero-collision regression test in `asciiPlayback-alphatab.test.ts`.
+ 223 | - **2026-12-25 (Seamless Bar-to-Bar & Line-Wrap Audio Transitions):** Tuned `buildMeasureEvents()` in `asciiPlayback.ts` to ignore normal ASCII opening margin padding (`firstCol <= max(3, medianGap + 2)`) instead of inserting spurious leading rests, and snapped modest/right-padded trailing bar tails cleanly to the measure's rhythmic pulse (capped phrase holds at `1.5× colsPerBeat` instead of `2.5×`). Eliminated dead pauses across wrapped lines and barlines (e.g., *Stickerbush Symphony* now flows in even eighth notes across every bar). Added wrapped-line transition test in `asciiPlayback-alphatab.test.ts`.
+ 224 | - **2026-12-26 (v2 Enhancements — Extended Audio Symbols, Fuzzy Game Lookup, Discovery UX, Event-Anchored Playhead, Warm Retro Theme & Icon):**
+ 225 |   - Added extended ASCII tab techniques in `asciiPlayback.ts`: `PM---|` palm mute (`{pm}`), `let ring---|`/`L` (`{lr}`), `T`/`t` tapping (`{tt}`), `s`/`S` slides (`{sl}`), target-aware bends/releases `7b9r7` (`{b (0 N 0)}`), `[5]`/`PH`/`AH` pinch harmonics (`{ph}`), `~`/`v` vibrato (`{v}`), and `g5`/`(5)` ghost notes (`{g}`). Added `parseAnnotationLine()` ignoring prose headers like `BPM`.
+ 226 |   - Replaced linear `startCol → endCol` playhead tracking with event-synced `anchors: BarCursorAnchor[]` in `BarStaffMapping` + `interpolateAnchorCol()` in `AsciiTabReader.tsx`, eliminating cursor sprinting across sparse lines and snapping at `|` barlines.
+ 227 |   - Added pure-TS `packages/shared/src/catalog.ts` (`CONSOLE_CATALOG` with 26 systems & real `gametabs.net` platform IDs, `SERIES_CATALOG` with 22 franchises, `GENRE_CATALOG` with 8 genres), console alias search, and `filterFuzzyGameMatches()` wired to `GET https://gametabs.net/api/games/?search=` + `/tabs/<slug>` + `/tabs?platforms=<id>` in both `apps/api` and standalone `localBackend.ts` (fixes `"baiten katos"` → *Baten Kaitos* and populates empty systems on demand).
+ 228 |   - Revamped Browse UX with segmented tabs (`All Tabs` · `Series` · `Systems` · `Genres`), `FilterSheetModal` bottom sheet, active removable chips, and `DiscoveryCards` grids.
+ 229 |   - Generated custom 16-bit retro cartridge + golden pixel guitar icon (`apps/mobile/assets/`, Android `mipmap-*` WebPs, `app.json`, `colors.xml`) and updated the default app theme (`tokens.ts`, `alphatabHtml.ts`) to a matching warm amber & charcoal-espresso palette (`#120F0C` / `#F59E0B`).
+ 230 | - **2026-12-26 (Difficulty System Audit & v2 Fix):**
+ 231 |   - Broadened `parseAsciiTab()` to accept unlabeled 4/5/6/7/8-line staves (fixed *Mandolin-Wild*'s 4-string *Kass' Theme* returning `null` for estimation, reflow, and audio).
+ 232 |   - Recalibrated `difficultyEstimator.ts` (`DIFFICULTY_ESTIMATOR_VERSION = 2`) using active non-empty measure density + p90, case-insensitive technique regex (separating dead notes), and convex `1.0–5.0` curve (*BotW* tabs now span *Stables* `2.2` → *Main Theme*/*Rito Village* `3.1` → *Kass's Theme* `3.2` → *BotW Theme* `3.6` → *Mandolin-Wild* `3.7`).
+ 233 |   - Added `estimator_version` column & stale-estimate backfill in `db.ts`, `aggregator.ts`, and `localBackend.ts` (plus non-dialog pip fallback in `localBackend.ts`). Never overwrites real community votes.
+ 234 |   - Added polite abortable `ratingQueue.ts` (max 15 unrated ASCII tabs/query, `<= 1 req/sec`, permanent cache) wired into Browse with `Estimating X/Y…` status pill and per-card `Estimating…` indicator so search sorting works across every result.
+
+=== FILE: package.json ===
+   1 | {
+   2 |   "name": "vgtab-monorepo",
+   3 |   "private": true,
+   4 |   "workspaces": [
+   5 |     "packages/*",
+   6 |     "apps/*"
+   7 |   ],
+   8 |   "scripts": {
+   9 |     "dev:api": "npm run dev --workspace=@vgtab/api",
+  10 |     "dev:web": "npm run web --workspace=@vgtab/mobile",
+  11 |     "dev:mobile": "npm run start --workspace=@vgtab/mobile",
+  12 |     "test": "vitest run",
+  13 |     "test:watch": "vitest",
+  14 |     "typecheck": "npm run typecheck --workspace=@vgtab/shared && npm run typecheck --workspace=@vgtab/api && npm run typecheck --workspace=@vgtab/mobile"
+  15 |   },
+  16 |   "devDependencies": {
+  17 |     "typescript": "^5.8.3",
+  18 |     "vitest": "^3.2.4"
+  19 |   }
+  20 | }
+
+=== FILE: packages/shared/package.json ===
+   1 | {
+   2 |   "name": "@vgtab/shared",
+   3 |   "version": "0.1.0",
+   4 |   "private": true,
+   5 |   "type": "module",
+   6 |   "main": "./src/index.ts",
+   7 |   "types": "./src/index.ts",
+   8 |   "exports": {
+   9 |     ".": "./src/index.ts"
+  10 |   },
+  11 |   "scripts": {
+  12 |     "typecheck": "tsc --noEmit -p tsconfig.json"
+  13 |   }
+  14 | }
+
+=== FILE: packages/shared/src/__tests__/asciiParser.test.ts ===
+   1 | import { describe, expect, it } from 'vitest';
+   2 | import {
+   3 |   calculateMaxCharsPerLine,
+   4 |   formatStaffBlock,
+   5 |   parseAsciiTab,
+   6 |   reflowStaff,
+   7 |   reflowStaffWithRanges,
+   8 | } from '../asciiParser';
+   9 | import type { StaffBlock } from '../types';
+  10 | 
+  11 | /**
+  12 |  * Helper: reconstruct the flat vertical column sequence (excluding barlines)
+  13 |  * from a formatted staff chunk array so we can assert zero misalignment.
+  14 |  */
+  15 | function extractColumns(chunks: StaffBlock[]): string[][] {
+  16 |   const columns: string[][] = [];
+  17 |   for (const chunk of chunks) {
+  18 |     for (const measure of chunk.measures) {
+  19 |       const width = measure[0]?.length ?? 0;
+  20 |       for (let col = 0; col < width; col++) {
+  21 |         columns.push(measure.map((row) => row[col]));
+  22 |       }
+  23 |     }
+  24 |   }
+  25 |   return columns;
+  26 | }
+  27 | 
+  28 | describe('parseAsciiTab', () => {
+  29 |   it('parses a standard 6-string staff with barlines', () => {
+  30 |     const raw = [
+  31 |       'e|---0-2-3---|---5-3-2-0---|',
+  32 |       'B|---1-3-5---|---5-3-1-0---|',
+  33 |       'G|---0-2-4---|---5-4-2-0---|',
+  34 |       'D|---2-4-5---|---5-5-3-2---|',
+  35 |       'A|-3---------|-0-----------|',
+  36 |       'E|-----------|-------------|',
+  37 |     ].join('\n');
+  38 | 
+  39 |     const blocks = parseAsciiTab(raw);
+  40 |     expect(blocks).toHaveLength(1);
+  41 |     expect(blocks[0].type).toBe('staff');
+  42 | 
+  43 |     const staff = blocks[0] as StaffBlock;
+  44 |     expect(staff.strings).toEqual(['e', 'B', 'G', 'D', 'A', 'E']);
+  45 |     expect(staff.measures).toHaveLength(2);
+  46 |     expect(staff.measures[0][0]).toBe('---0-2-3---');
+  47 |     expect(staff.measures[1][0]).toBe('---5-3-2-0---');
+  48 |   });
+  49 | 
+  50 |   it('parses staves with missing internal and trailing barlines', () => {
+  51 |     const raw = [
+  52 |       'e|---0---2---3---5---7---8---10---12---10---8---7---5',
+  53 |       'B|---1---3---5---6---8---10--12---13---12---10--8---6',
+  54 |       'G|---0---2---4---5---7---9---11---12---11---9---7---5',
+  55 |       'D|---------------------------------------------------',
+  56 |       'A|-3-------3-------5-------5-------7-------7-------5-',
+  57 |       'E|---------------------------------------------------',
+  58 |     ].join('\n');
+  59 | 
+  60 |     const blocks = parseAsciiTab(raw);
+  61 |     expect(blocks).toHaveLength(1);
+  62 |     const staff = blocks[0] as StaffBlock;
+  63 |     expect(staff.type).toBe('staff');
+  64 |     expect(staff.strings).toHaveLength(6);
+  65 |     expect(staff.measures).toHaveLength(1);
+  66 | 
+  67 |     const reflowed = reflowStaff(staff, 30);
+  68 |     expect(reflowed.length).toBeGreaterThanOrEqual(2);
+  69 | 
+  70 |     // Every line in every chunk must fit within 30 cols and stay aligned
+  71 |     for (const chunk of reflowed) {
+  72 |       const renderedLines = formatStaffBlock(chunk).split('\n');
+  73 |       expect(renderedLines).toHaveLength(6);
+  74 |       const firstLen = renderedLines[0].length;
+  75 |       for (const line of renderedLines) {
+  76 |         expect(line.length).toBe(firstLen);
+  77 |         expect(line.length).toBeLessThanOrEqual(30);
+  78 |       }
+  79 |     }
+  80 | 
+  81 |     // Reconstructing columns must match the original note-for-note
+  82 |     expect(extractColumns(reflowed)).toEqual(extractColumns([staff]));
+  83 |   });
+  84 | 
+  85 |   it('handles alternating text, chord, lyric headers, and multiple staves', () => {
+  86 |     const raw = [
+  87 |       'Game: The Legend of Zelda: Ocarina of Time',
+  88 |       'Song: Gerudo Valley',
+  89 |       '',
+  90 |       '[Intro]  F#m7   Dmaj7   E',
+  91 |       'Acoustic fingerstyle, rubato',
+  92 |       '',
+  93 |       'e|---2---0---|---2---0---|',
+  94 |       'B|---2---2---|---3---0---|',
+  95 |       'G|---2---2---|---2---1---|',
+  96 |       'D|---4---2---|---0---2---|',
+  97 |       'A|---4---0---|-------2---|',
+  98 |       'E|-2---------|-------0---|',
+  99 |       '',
+ 100 |       '[Verse] Walk through the canyon...',
+ 101 |       '',
+ 102 |       'e|---5---4---|---2---0---|',
+ 103 |       'B|---5---5---|---3---0---|',
+ 104 |       'G|---6---4---|---2---1---|',
+ 105 |       'D|---7---6---|---0---2---|',
+ 106 |       'A|---7---4---|-------2---|',
+ 107 |       'E|-5---------|-------0---|',
+ 108 |     ].join('\n');
+ 109 | 
+ 110 |     const blocks = parseAsciiTab(raw);
+ 111 |     expect(blocks.map((b) => b.type)).toEqual(['text', 'staff', 'text', 'staff']);
+ 112 |     expect((blocks[0] as { lines: string[] }).lines.join('\n')).toContain('[Intro]');
+ 113 |     expect((blocks[2] as { lines: string[] }).lines).toEqual(['[Verse] Walk through the canyon...']);
+ 114 |   });
+ 115 | 
+ 116 |   it('reflows an 80-column tab down to 36 columns without misaligning any vertical notes', () => {
+ 117 |     // Exactly 80 columns wide including "e|" prefix and trailing "|"
+ 118 |     const raw80 = [
+ 119 |       'e|--0--2--3--5--|--7--8--10-12--|--12-10-8--7---|--5--3--2--0---|--0------------|',
+ 120 |       'B|--1--3--5--6--|--8--10-12-13--|--13-12-10-8---|--6--5--3--1---|--1------------|',
+ 121 |       'G|--0--2--4--5--|--7--9--11-12--|--12-11-9--7---|--5--4--2--0---|--0------------|',
+ 122 |       'D|--2--4--5--7--|--9--10-12-14--|--14-12-10-9---|--7--5--4--2---|--2------------|',
+ 123 |       'A|-3------------|---------------|-0-------------|---------------|-3-------------|',
+ 124 |       'E|--------------|-0-------------|---------------|-3-------------|---------------|',
+ 125 |     ].join('\n');
+ 126 | 
+ 127 |     expect(raw80.split('\n')[0].length).toBeGreaterThanOrEqual(79);
+ 128 | 
+ 129 |     const blocks = parseAsciiTab(raw80);
+ 130 |     expect(blocks).toHaveLength(1);
+ 131 |     const staff = blocks[0] as StaffBlock;
+ 132 | 
+ 133 |     const originalCols = extractColumns([staff]);
+ 134 |     const reflowed = reflowStaff(staff, 36);
+ 135 | 
+ 136 |     expect(reflowed.length).toBeGreaterThanOrEqual(3);
+ 137 | 
+ 138 |     for (const chunk of reflowed) {
+ 139 |       const rendered = formatStaffBlock(chunk).split('\n');
+ 140 |       expect(rendered).toHaveLength(6);
+ 141 |       const lineLen = rendered[0].length;
+ 142 |       for (const line of rendered) {
+ 143 |         expect(line.length).toBe(lineLen);
+ 144 |         expect(line.length).toBeLessThanOrEqual(36);
+ 145 |         expect(line.endsWith('|')).toBe(true);
+ 146 |       }
+ 147 |     }
+ 148 | 
+ 149 |     // Verify exact vertical column preservation across all 6 strings
+ 150 |     const reflowedCols = extractColumns(reflowed);
+ 151 |     expect(reflowedCols).toEqual(originalCols);
+ 152 |   });
+ 153 | 
+ 154 |   it('avoids splitting multi-digit frets or technique pairs when breaking barless staves', () => {
+ 155 |     const raw = [
+ 156 |       'e|---10h12p10---12/14---15b17---12h14p12---10---8---7---|',
+ 157 |       'B|------------------------------------------------------|',
+ 158 |       'G|------------------------------------------------------|',
+ 159 |       'D|------------------------------------------------------|',
+ 160 |       'A|------------------------------------------------------|',
+ 161 |       'E|------------------------------------------------------|',
+ 162 |     ].join('\n');
+ 163 | 
+ 164 |     const [staff] = parseAsciiTab(raw) as StaffBlock[];
+ 165 |     const reflowed = reflowStaff(staff, 24);
+ 166 |     expect(reflowed.length).toBeGreaterThanOrEqual(3);
+ 167 | 
+ 168 |     // Ensure no chunk starts or ends with a broken connector right next to a digit
+ 169 |     for (const chunk of reflowed.slice(0, -1)) {
+ 170 |       const topLine = chunk.measures[chunk.measures.length - 1][0];
+ 171 |       expect(topLine.endsWith('-')).toBe(true);
+ 172 |     }
+ 173 |     expect(extractColumns(reflowed)).toEqual(extractColumns([staff]));
+ 174 |   });
+ 175 | 
+ 176 |   it('handles CRLF line endings, tabs, and empty input gracefully', () => {
+ 177 |     expect(parseAsciiTab('')).toEqual([]);
+ 178 |     expect(parseAsciiTab('   \n\r\n  ')).toEqual([]);
+ 179 | 
+ 180 |     const crlf =
+ 181 |       'Header\r\n\r\ne|---0-2---|\r\nB|---1-3---|\r\nG|---0-2---|\r\nD|---2-4---|\r\nA|-3-------|\r\nE|---------|\r\n';
+ 182 |     const blocks = parseAsciiTab(crlf);
+ 183 |     expect(blocks).toHaveLength(2);
+ 184 |     expect(blocks[0].type).toBe('text');
+ 185 |     expect(blocks[1].type).toBe('staff');
+ 186 |   });
+ 187 | 
+ 188 |   it('computes safe maxCharsPerLine for mobile and desktop viewports', () => {
+ 189 |     const mobile390 = calculateMaxCharsPerLine(390, 13);
+ 190 |     expect(mobile390).toBeGreaterThanOrEqual(36);
+ 191 |     expect(mobile390).toBeLessThanOrEqual(48);
+ 192 | 
+ 193 |     const smallerFont = calculateMaxCharsPerLine(390, 10);
+ 194 |     const largerFont = calculateMaxCharsPerLine(390, 18);
+ 195 |     expect(smallerFont).toBeGreaterThan(mobile390);
+ 196 |     expect(largerFont).toBeLessThan(mobile390);
+ 197 |   });
+ 198 | 
+ 199 |   it('reflowStaffWithRanges maps measure slices accurately onto formatted lines', () => {
+ 200 |     const raw = [
+ 201 |       'e|---0-2-3---|---5-3-2-0---|---7-5-3-2---|',
+ 202 |       'B|---1-3-5---|---5-3-1-0---|---8-6-5-3---|',
+ 203 |       'G|---0-2-4---|---5-4-2-0---|---7-5-4-2---|',
+ 204 |       'D|---2-4-5---|---5-5-3-2---|---9-7-5-4---|',
+ 205 |       'A|-3---------|-0-----------|-0-----------|',
+ 206 |       'E|-----------|-------------|-------------|',
+ 207 |     ].join('\n');
+ 208 | 
+ 209 |     const [staff] = parseAsciiTab(raw) as StaffBlock[];
+ 210 |     const chunks = reflowStaffWithRanges(staff, 30);
+ 211 |     expect(chunks.length).toBeGreaterThanOrEqual(2);
+ 212 | 
+ 213 |     for (const chunk of chunks) {
+ 214 |       const topLine = formatStaffBlock(chunk.staff).split('\n')[0];
+ 215 |       expect(topLine.length).toBe(chunk.totalCols);
+ 216 |       for (const r of chunk.ranges) {
+ 217 |         const expected = staff.measures[r.measureIndex][0].slice(r.origStartCol, r.origEndCol);
+ 218 |         const actual = topLine.slice(r.textStartCol, r.textEndCol);
+ 219 |         expect(actual).toBe(expected);
+ 220 |       }
+ 221 |     }
+ 222 | 
+ 223 |     // Wide barless measure should produce contiguous origStartCol..origEndCol ranges
+ 224 |     const wideRaw = [
+ 225 |       'e|---0---2---3---5---7---8---10---12---10---8---7---5',
+ 226 |       'B|---1---3---5---6---8---10--12---13---12---10--8---6',
+ 227 |       'G|---0---2---4---5---7---9---11---12---11---9---7---5',
+ 228 |       'D|---------------------------------------------------',
+ 229 |       'A|-3-------3-------5-------5-------7-------7-------5-',
+ 230 |       'E|---------------------------------------------------',
+ 231 |     ].join('\n');
+ 232 |     const [wideStaff] = parseAsciiTab(wideRaw) as StaffBlock[];
+ 233 |     const wideChunks = reflowStaffWithRanges(wideStaff, 26);
+ 234 |     expect(wideChunks.length).toBeGreaterThanOrEqual(2);
+ 235 |     const flatRanges = wideChunks.flatMap((c) => c.ranges);
+ 236 |     expect(flatRanges[0].origStartCol).toBe(0);
+ 237 |     for (let i = 1; i < flatRanges.length; i++) {
+ 238 |       expect(flatRanges[i].origStartCol).toBe(flatRanges[i - 1].origEndCol);
+ 239 |     }
+ 240 |     expect(flatRanges[flatRanges.length - 1].origEndCol).toBe(wideStaff.measures[0][0].length);
+ 241 |   });
+ 242 | 
+ 243 |   it('parses unlabeled 4-string mandolin/bass staves (Mandolin-Wild Kass Theme regression)', () => {
+ 244 |     const raw = [
+ 245 |       'The Legend of Zelda: Breath of the Wild',
+ 246 |       'Arr. MandolinWild',
+ 247 |       '',
+ 248 |       '|-------------------------|-------------------------|',
+ 249 |       '|---------------------3---|-2-----------------------|',
+ 250 |       '|-----2-----3-2-1-2-------|-0-------3-------3-------|',
+ 251 |       '|-------------------------|---------4-------4-------|',
+ 252 |     ].join('\n');
+ 253 | 
+ 254 |     const blocks = parseAsciiTab(raw);
+ 255 |     expect(blocks.some((b) => b.type === 'staff')).toBe(true);
+ 256 |     const staff = blocks.find((b) => b.type === 'staff') as StaffBlock;
+ 257 |     expect(staff.strings.length).toBe(4);
+ 258 |     expect(staff.measures.length).toBe(2);
+ 259 | 
+ 260 |     const reflowed = reflowStaff(staff, 32);
+ 261 |     expect(reflowed.length).toBeGreaterThanOrEqual(2);
+ 262 |     expect(extractColumns(reflowed)).toEqual(extractColumns([staff]));
+ 263 |   });
+ 264 | });
+
+=== FILE: packages/shared/src/__tests__/asciiPlayback.test.ts ===
+   1 | import { describe, expect, it } from 'vitest';
+   2 | import {
+   3 |   compileAsciiToAlphaTex,
+   4 |   extractPlaybackMetadata,
+   5 | } from '../asciiPlayback';
+   6 | 
+   7 | describe('asciiPlayback compiler', () => {
+   8 |   it('extracts tempo, capo, and tuning from ASCII headers', () => {
+   9 |     const meta = extractPlaybackMetadata(
+  10 |       'Tempo: 152 BPM\nCapo on 3rd fret\nDrop D tuning\n',
+  11 |     );
+  12 |     expect(meta.bpm).toBe(152);
+  13 |     expect(meta.capo).toBe(3);
+  14 |     expect(meta.tuning[5]).toBe('D2');
+  15 | 
+  16 |     const defaults = extractPlaybackMetadata('Just a tab');
+  17 |     expect(defaults.bpm).toBe(110);
+  18 |     expect(defaults.capo).toBe(0);
+  19 |     expect(defaults.tuning).toEqual(['E4', 'B3', 'G3', 'D3', 'A2', 'E2']);
+  20 |   });
+  21 | 
+  22 |   it('returns null alphaTex for empty or prose-only content', () => {
+  23 |     expect(compileAsciiToAlphaTex('').alphaTex).toBeNull();
+  24 |     expect(compileAsciiToAlphaTex('No staves here, just chords G D C').alphaTex).toBeNull();
+  25 |   });
+  26 | 
+  27 |   it('compiles chords, multi-digit frets, harmonics, dead notes, and techniques', () => {
+  28 |     const raw = [
+  29 |       'Tempo: 128 BPM',
+  30 |       'e|---0-5h7p5-<12>-x-|--10/12---7b9---|',
+  31 |       'B|---1--------------|----------------|',
+  32 |       'G|---0--------------|----------------|',
+  33 |       'D|---2--------------|----------------|',
+  34 |       'A|-3----------------|----------------|',
+  35 |       'E|------------------|----------------|',
+  36 |     ].join('\n');
+  37 | 
+  38 |     const compiled = compileAsciiToAlphaTex(raw, {
+  39 |       title: 'Test Song',
+  40 |       program: 29,
+  41 |     });
+  42 | 
+  43 |     expect(compiled.alphaTex).not.toBeNull();
+  44 |     expect(compiled.detectedBpm).toBe(128);
+  45 |     expect(compiled.totalBars).toBe(2);
+  46 |     expect(compiled.barToStaffMap).toHaveLength(2);
+  47 |     expect(compiled.estimatedDurationSec).toBeGreaterThan(0);
+  48 | 
+  49 |     const tex = compiled.alphaTex!;
+  50 |     expect(tex).toContain('\\tempo 128');
+  51 |     expect(tex).toContain('\\instrument 29');
+  52 |     expect(tex).toContain('{h}');
+  53 |     expect(tex).toContain('{nh}');
+  54 |     expect(tex).toContain('x.1');
+  55 |     expect(tex).toContain('{sl}');
+  56 |     expect(tex).toContain('{b (0 4)}');
+  57 |     expect(tex).toContain('10.1');
+  58 |     expect(tex).toContain('12.1');
+  59 |   });
+  60 | 
+  61 |   it('splits long barless runs into multiple alphaTex bars with contiguous column ranges', () => {
+  62 |     const raw = [
+  63 |       'e|-2-3-5-7-9-10-12-10-9-7-5-3-2-3-5-7-9-10-12-14-12-10-9-7-5-3-2-0',
+  64 |       'B|----------------------------------------------------------------',
+  65 |       'G|----------------------------------------------------------------',
+  66 |       'D|----------------------------------------------------------------',
+  67 |       'A|----------------------------------------------------------------',
+  68 |       'E|----------------------------------------------------------------',
+  69 |     ].join('\n');
+  70 | 
+  71 |     const compiled = compileAsciiToAlphaTex(raw);
+  72 |     expect(compiled.totalBars).toBeGreaterThanOrEqual(2);
+  73 |     expect(compiled.alphaTex).not.toBeNull();
+  74 |     expect(compiled.barToStaffMap[0].startCol).toBe(0);
+  75 |     for (let i = 1; i < compiled.barToStaffMap.length; i++) {
+  76 |       expect(compiled.barToStaffMap[i].startCol).toBe(compiled.barToStaffMap[i - 1].endCol);
+  77 |       expect(compiled.barToStaffMap[i].endCol).toBeGreaterThan(compiled.barToStaffMap[i].startCol);
+  78 |     }
+  79 |   });
+  80 | });
+
+=== FILE: packages/shared/src/__tests__/catalog.test.ts ===
+   1 | import { describe, expect, it } from 'vitest';
+   2 | import {
+   3 |   CONSOLE_CATALOG,
+   4 |   GENRE_CATALOG,
+   5 |   SERIES_CATALOG,
+   6 |   getGenreById,
+   7 |   getSeriesById,
+   8 |   matchesGenre,
+   9 |   matchesSeries,
+  10 |   resolveConsoleAlias,
+  11 | } from '../catalog';
+  12 | import { filterFuzzyGameMatches, scoreSearchMatch } from '../search';
+  13 | 
+  14 | describe('catalog and fuzzy discovery helpers', () => {
+  15 |   it('includes all major VGM consoles with platform metadata', () => {
+  16 |     const names = CONSOLE_CATALOG.map((c) => c.name);
+  17 |     expect(names).toContain('NES');
+  18 |     expect(names).toContain('SNES');
+  19 |     expect(names).toContain('N64');
+  20 |     expect(names).toContain('GameCube');
+  21 |     expect(names).toContain('Wii');
+  22 |     expect(names).toContain('Switch');
+  23 |     expect(names).toContain('PS1');
+  24 |     expect(names).toContain('PS2');
+  25 |     expect(names).toContain('Dreamcast');
+  26 |     expect(names).toContain('Genesis');
+  27 |     expect(names).toContain('PC');
+  28 |   });
+  29 | 
+  30 |   it('resolves common system aliases and matches them in search', () => {
+  31 |     expect(resolveConsoleAlias('game cube')).toBe('GameCube');
+  32 |     expect(resolveConsoleAlias('gc')).toBe('GameCube');
+  33 |     expect(resolveConsoleAlias('psx')).toBe('PS1');
+  34 |     expect(resolveConsoleAlias('mega drive')).toBe('Genesis');
+  35 |     expect(resolveConsoleAlias('sfc')).toBe('SNES');
+  36 | 
+  37 |     const gcTab = {
+  38 |       songTitle: 'The True Mirror',
+  39 |       game: 'Baten Kaitos',
+  40 |       author: 'Arranger',
+  41 |       console: 'GameCube',
+  42 |     };
+  43 |     expect(scoreSearchMatch('game cube', gcTab)).toBeGreaterThan(0);
+  44 |     expect(scoreSearchMatch('gcn', gcTab)).toBeGreaterThan(0);
+  45 |   });
+  46 | 
+  47 |   it('filters fuzzy game API candidates cleanly (baiten katos -> Baten Kaitos)', () => {
+  48 |     const candidates = [
+  49 |       { id: 233, slug: 'baten-kaitos', name: 'Baten Kaitos' },
+  50 |       { id: 231, slug: 'bartender', name: 'Bartender' },
+  51 |       { id: 777, slug: 'kill-me-baby', name: 'Kill Me Baby' },
+  52 |       { id: 227, slug: 'banjo-kazooie', name: 'Banjo-Kazooie' },
+  53 |     ];
+  54 |     const matched = filterFuzzyGameMatches('baiten katos', candidates);
+  55 |     expect(matched.map((g) => g.slug)).toEqual(['baten-kaitos']);
+  56 |   });
+  57 | 
+  58 |   it('matches game series and genres cleanly', () => {
+  59 |     const zelda = getSeriesById('zelda')!;
+  60 |     const rpg = getGenreById('rpg')!;
+  61 |     expect(SERIES_CATALOG.length).toBeGreaterThanOrEqual(15);
+  62 |     expect(GENRE_CATALOG.length).toBeGreaterThanOrEqual(6);
+  63 | 
+  64 |     expect(
+  65 |       matchesSeries(
+  66 |         { game: 'The Legend of Zelda: Ocarina of Time', songTitle: 'Gerudo Valley' },
+  67 |         zelda,
+  68 |       ),
+  69 |     ).toBe(true);
+  70 |     expect(
+  71 |       matchesGenre(
+  72 |         { game: 'Baten Kaitos', songTitle: 'The True Mirror' },
+  73 |         rpg,
+  74 |       ),
+  75 |     ).toBe(true);
+  76 |   });
+  77 | });
+
+=== FILE: packages/shared/src/__tests__/difficultyEstimator.test.ts ===
+   1 | import { describe, expect, it } from 'vitest';
+   2 | import {
+   3 |   estimateAsciiDifficulty,
+   4 |   estimateAsciiDifficultyDetails,
+   5 | } from '../difficultyEstimator';
+   6 | 
+   7 | describe('estimateAsciiDifficulty', () => {
+   8 |   it('returns null for empty text or prose without enough tab notes', () => {
+   9 |     expect(estimateAsciiDifficulty('')).toBeNull();
+  10 |     expect(estimateAsciiDifficulty('Just some chords: G  D  Em  C')).toBeNull();
+  11 |     expect(
+  12 |       estimateAsciiDifficulty('e|-0-2-|\nB|-----|\nG|-----|\nD|-----|\nA|-----|\nE|-----|'),
+  13 |     ).toBeNull();
+  14 |   });
+  15 | 
+  16 |   it('scores simple slow single-note melodies lower than complex fingerstyle/shred tabs', () => {
+  17 |     const simpleMelody = [
+  18 |       'e|--0-------2---|--3-------2---|--0-------2---|--3-------0---|',
+  19 |       'B|--------------|--------------|--------------|--------------|',
+  20 |       'G|--------------|--------------|--------------|--------------|',
+  21 |       'D|--------------|--------------|--------------|--------------|',
+  22 |       'A|--------------|--------------|--------------|--------------|',
+  23 |       'E|--------------|--------------|--------------|--------------|',
+  24 |     ].join('\n');
+  25 | 
+  26 |     const fingerstyle = [
+  27 |       'e|---2---0---2--|---5---3---2--|---0-2-3-5-7--|---5h7p5-3-2--|',
+  28 |       'B|---3---2---3--|---5---3---3--|---1-3-5-6-8--|---5-----3-3--|',
+  29 |       'G|---2---2---2--|---5---4---2--|---0-2-4-5-7--|---5-----4-2--|',
+  30 |       'D|-0-----2---0--|--------------|-2------------|-0------------|',
+  31 |       'A|-------0------|---3---2---0--|--------------|--------------|',
+  32 |       'E|--------------|--------------|--------------|--------------|',
+  33 |     ].join('\n');
+  34 | 
+  35 |     const complexShred = [
+  36 |       'e|-12h15p12-10-12-14b16r14-12/17-19p15-12-|-10h14p10-8-12-15-17t22p17-15-12-|',
+  37 |       'B|----------------------------------------|---------------------------------|',
+  38 |       'G|------12-14-----------------------------|-----11-14-----------------------|',
+  39 |       'D|---14-------10-14-12/16-----------------|---12-------9-12-16/19-----------|',
+  40 |       'A|-10---------------------14-10-----------|-9----------------------12-17----|',
+  41 |       'E|---------------------------------8-13---|---------------------------------|',
+  42 |     ].join('\n');
+  43 | 
+  44 |     const easyScore = estimateAsciiDifficulty(simpleMelody)!;
+  45 |     const midScore = estimateAsciiDifficulty(fingerstyle)!;
+  46 |     const hardScore = estimateAsciiDifficulty(complexShred)!;
+  47 | 
+  48 |     expect(easyScore).toBeGreaterThanOrEqual(1.0);
+  49 |     expect(easyScore).toBeLessThan(2.5);
+  50 |     expect(midScore).toBeGreaterThan(easyScore);
+  51 |     expect(hardScore).toBeGreaterThan(midScore);
+  52 |     expect(hardScore).toBeLessThanOrEqual(5.0);
+  53 |   });
+  54 | 
+  55 |   it('detects wide chord stretches and technique markers in details', () => {
+  56 |     const stretchTab = [
+  57 |       'e|---7---7---7--|---8---8---8--|',
+  58 |       'B|---5---5---5--|---5---5---5--|',
+  59 |       'G|---4h5-4h5-4--|---4---4---4--|',
+  60 |       'D|---2---2---2--|---2---2---2--|',
+  61 |       'A|--------------|--------------|',
+  62 |       'E|--------------|--------------|',
+  63 |     ].join('\n');
+  64 | 
+  65 |     const details = estimateAsciiDifficultyDetails(stretchTab);
+  66 |     expect(details).not.toBeNull();
+  67 |     expect(details!.maxStretch).toBeGreaterThanOrEqual(5);
+  68 |     expect(details!.chordRatio).toBeGreaterThan(0.5);
+  69 |     expect(details!.techniqueRatio).toBeGreaterThan(0);
+  70 |   });
+  71 | 
+  72 |   it('estimates unlabeled 4-string mandolin tabs and counts uppercase techniques', () => {
+  73 |     const mandolin = [
+  74 |       '|-------------------------|-------------------------|',
+  75 |       '|---------------------3---|-2-----------------------|',
+  76 |       '|-----2-----3H2P1-2-------|-0-------3-------3-------|',
+  77 |       '|-------------------------|---------4-------4-------|',
+  78 |     ].join('\n');
+  79 | 
+  80 |     const details = estimateAsciiDifficultyDetails(mandolin);
+  81 |     expect(details).not.toBeNull();
+  82 |     expect(details!.version).toBe(2);
+  83 |     expect(details!.score).toBeGreaterThan(1.5);
+  84 |     expect(details!.techniqueRatio).toBeGreaterThan(0);
+  85 |   });
+  86 | });
+
+=== FILE: packages/shared/src/__tests__/ratings.test.ts ===
+   1 | import { describe, expect, it } from 'vitest';
+   2 | import {
+   3 |   getDifficultyLabel,
+   4 |   getDifficultyRangeForTier,
+   5 |   getDifficultyTier,
+   6 |   normalizeDifficulty,
+   7 |   normalizeQualityRating,
+   8 |   sortTabs,
+   9 | } from '../ratings';
+  10 | 
+  11 | describe('ratings helpers', () => {
+  12 |   it('normalizes numeric, fractional, and descriptive difficulty values', () => {
+  13 |     expect(normalizeDifficulty(3)).toBe(3);
+  14 |     expect(normalizeDifficulty(4.56)).toBe(4.6);
+  15 |     expect(normalizeDifficulty(99)).toBe(5);
+  16 |     expect(normalizeDifficulty(0)).toBeNull();
+  17 |     expect(normalizeDifficulty('3/5')).toBe(3);
+  18 |     expect(normalizeDifficulty('7/10')).toBe(3.5);
+  19 |     expect(normalizeDifficulty('Very Easy')).toBe(1.0);
+  20 |     expect(normalizeDifficulty('Beginner')).toBe(1.5);
+  21 |     expect(normalizeDifficulty('Easy')).toBe(2.0);
+  22 |     expect(normalizeDifficulty('Intermediate')).toBe(3.0);
+  23 |     expect(normalizeDifficulty('Hard')).toBe(4.0);
+  24 |     expect(normalizeDifficulty('Expert')).toBe(5.0);
+  25 |     expect(normalizeDifficulty('★★★☆☆')).toBe(3.0);
+  26 |     expect(normalizeDifficulty('N/A')).toBeNull();
+  27 |     expect(normalizeDifficulty(null)).toBeNull();
+  28 |   });
+  29 | 
+  30 |   it('normalizes quality ratings into 1.0–5.0', () => {
+  31 |     expect(normalizeQualityRating(4.82)).toBe(4.8);
+  32 |     expect(normalizeQualityRating('4.5/5')).toBe(4.5);
+  33 |     expect(normalizeQualityRating('8/10')).toBe(4.0);
+  34 |     expect(normalizeQualityRating('4.142857 average quality rating')).toBe(4.1);
+  35 |     expect(normalizeQualityRating(null)).toBeNull();
+  36 |   });
+  37 | 
+  38 |   it('maps difficulty numbers into tiers, labels, and ranges', () => {
+  39 |     expect(getDifficultyTier(1.5)).toBe('Beginner');
+  40 |     expect(getDifficultyTier(3.0)).toBe('Intermediate');
+  41 |     expect(getDifficultyTier(4.5)).toBe('Advanced');
+  42 |     expect(getDifficultyTier(null)).toBeNull();
+  43 | 
+  44 |     expect(getDifficultyLabel(1.0)).toBe('Very Easy');
+  45 |     expect(getDifficultyLabel(2.0)).toBe('Easy');
+  46 |     expect(getDifficultyLabel(3.0)).toBe('Intermediate');
+  47 |     expect(getDifficultyLabel(4.0)).toBe('Advanced');
+  48 |     expect(getDifficultyLabel(5.0)).toBe('Expert');
+  49 |     expect(getDifficultyLabel(null)).toBe('Unrated');
+  50 | 
+  51 |     expect(getDifficultyRangeForTier('Beginner')).toEqual({ max: 2.49 });
+  52 |     expect(getDifficultyRangeForTier('Intermediate')).toEqual({ min: 2.5, max: 3.74 });
+  53 |     expect(getDifficultyRangeForTier('Advanced')).toEqual({ min: 3.75 });
+  54 |   });
+  55 | 
+  56 |   it('sorts tabs by difficulty and quality while pushing unrated tabs last', () => {
+  57 |     const items = [
+  58 |       { id: 'unrated', difficulty: null, qualityRating: null },
+  59 |       { id: 'hard', difficulty: 4.5, qualityRating: 4.9 },
+  60 |       { id: 'easy', difficulty: 1.5, qualityRating: 3.8 },
+  61 |       { id: 'mid', difficulty: 3.0, qualityRating: 4.4 },
+  62 |     ];
+  63 | 
+  64 |     expect(sortTabs(items, 'difficulty_asc').map((t) => t.id)).toEqual([
+  65 |       'easy',
+  66 |       'mid',
+  67 |       'hard',
+  68 |       'unrated',
+  69 |     ]);
+  70 | 
+  71 |     expect(sortTabs(items, 'difficulty_desc').map((t) => t.id)).toEqual([
+  72 |       'hard',
+  73 |       'mid',
+  74 |       'easy',
+  75 |       'unrated',
+  76 |     ]);
+  77 | 
+  78 |     expect(sortTabs(items, 'quality_desc').map((t) => t.id)).toEqual([
+  79 |       'hard',
+  80 |       'mid',
+  81 |       'easy',
+  82 |       'unrated',
+  83 |     ]);
+  84 |   });
+  85 | });
+
+=== FILE: packages/shared/src/__tests__/search.test.ts ===
+   1 | import { describe, expect, it } from 'vitest';
+   2 | import {
+   3 |   damerauLevenshtein,
+   4 |   normalizeSearchText,
+   5 |   scoreSearchMatch,
+   6 | } from '../search';
+   7 | 
+   8 | describe('lenient & fuzzy search', () => {
+   9 |   it('strips apostrophes, smart quotes, accents, and punctuation', () => {
+  10 |     expect(normalizeSearchText("Majora's Mask")).toBe('majoras mask');
+  11 |     expect(normalizeSearchText("Link’s Awakening")).toBe('links awakening');
+  12 |     expect(normalizeSearchText('Pokémon Ruby/Sapphire')).toBe('pokemon ruby sapphire');
+  13 |     expect(normalizeSearchText('Zelda: Ocarina - Gerudo!')).toBe('zelda ocarina gerudo');
+  14 |   });
+  15 | 
+  16 |   it('computes Damerau-Levenshtein distance including transpositions', () => {
+  17 |     expect(damerauLevenshtein('zelda', 'zleda', 2)).toBe(1);
+  18 |     expect(damerauLevenshtein('majoras', 'majroas', 2)).toBe(1);
+  19 |     expect(damerauLevenshtein('castlevania', 'castelvaina', 2)).toBe(2);
+  20 |     expect(damerauLevenshtein('mario', 'sonic', 2)).toBeGreaterThan(2);
+  21 |   });
+  22 | 
+  23 |   it('matches "majoras mask" against "Majora\'s Mask" and tolerates typos', () => {
+  24 |     const songOfHealing = {
+  25 |       songTitle: 'Song of Healing',
+  26 |       game: "The Legend of Zelda: Majora's Mask",
+  27 |       author: 'LinkFan',
+  28 |       console: 'N64',
+  29 |     };
+  30 | 
+  31 |     expect(scoreSearchMatch('majoras mask', songOfHealing)).toBeGreaterThan(0);
+  32 |     expect(scoreSearchMatch('majroas mask', songOfHealing)).toBeGreaterThan(0);
+  33 |     expect(scoreSearchMatch('majora mask', songOfHealing)).toBeGreaterThan(0);
+  34 |     expect(scoreSearchMatch('healing zleda', songOfHealing)).toBeGreaterThan(0);
+  35 |     expect(scoreSearchMatch('metroid prime', songOfHealing)).toBe(0);
+  36 |   });
+  37 | 
+  38 |   it('matches accented titles and merged words', () => {
+  39 |     const pokemon = {
+  40 |       songTitle: 'Littleroot Town',
+  41 |       game: 'Pokémon Ruby/Sapphire/Emerald',
+  42 |       author: 'birdbard',
+  43 |       console: 'GBA',
+  44 |     };
+  45 | 
+  46 |     expect(scoreSearchMatch('pokemon ruby', pokemon)).toBeGreaterThan(0);
+  47 |     expect(scoreSearchMatch('littleroot', pokemon)).toBeGreaterThan(0);
+  48 |     expect(scoreSearchMatch('litleroot twn', pokemon)).toBeGreaterThan(0);
+  49 |   });
+  50 | 
+  51 |   it('ranks exact phrase matches above fuzzy matches', () => {
+  52 |     const exact = {
+  53 |       songTitle: 'Gerudo Valley',
+  54 |       game: 'The Legend of Zelda: Ocarina of Time',
+  55 |       author: 'Arranger',
+  56 |       console: 'N64',
+  57 |     };
+  58 |     const loose = {
+  59 |       songTitle: 'Gerudo Town',
+  60 |       game: 'Breath of the Wild',
+  61 |       author: 'Arranger',
+  62 |       console: 'Switch',
+  63 |     };
+  64 | 
+  65 |     expect(scoreSearchMatch('gerudo valley', exact)).toBeGreaterThan(
+  66 |       scoreSearchMatch('gerudo', loose),
+  67 |     );
+  68 |   });
+  69 | });
+
+=== FILE: packages/shared/src/asciiParser.ts ===
+   1 | import type { StaffBlock, TabBlock, TextBlock } from './types';
+   2 | 
+   3 | /**
+   4 |  * Regex matching a labeled guitar/bass tab line such as:
+   5 |  *   e|---0-2-3---|
+   6 |  *   Eb|---0-2-3---|
+   7 |  *   1|---0-2-3---|
+   8 |  *   F#|---2---
+   9 |  */
+  10 | const LABELED_STAFF_REGEX = /^\s*([A-Ga-g][#b]?|[1-8])\s*\|(.*)$/;
+  11 | 
+  12 | /**
+  13 |  * Characters allowed inside a valid ASCII tablature line body.
+  14 |  */
+  15 | const TAB_BODY_CHARS_REGEX = /^[-\d|hpbvrsxtTPMHN<>()[\]/\\~^.*:+oX\s'";,=!?]+$/;
+  16 | 
+  17 | /**
+  18 |  * Characters that represent a "quiet" separator column safe to split on when
+  19 |  * barlines are missing (dashes or whitespace).
+  20 |  */
+  21 | const QUIET_CHAR_REGEX = /^[-\s]$/;
+  22 | 
+  23 | /**
+  24 |  * Characters that belong to a technique connector between frets (hammer-on,
+  25 |  * pull-off, bend, slide, harmonic bracket).
+  26 |  */
+  27 | const TECHNIQUE_CHAR_REGEX = /^[hpbrs/\\~<>()^]$/;
+  28 | 
+  29 | const DIGIT_REGEX = /^\d$/;
+  30 | 
+  31 | function expandTabs(line: string, tabWidth = 4): string {
+  32 |   if (!line.includes('\t')) return line;
+  33 |   let result = '';
+  34 |   for (const ch of line) {
+  35 |     if (ch === '\t') {
+  36 |       const spaces = tabWidth - (result.length % tabWidth);
+  37 |       result += ' '.repeat(spaces);
+  38 |     } else {
+  39 |       result += ch;
+  40 |     }
+  41 |   }
+  42 |   return result;
+  43 | }
+  44 | 
+  45 | function isPlausibleTabBody(body: string): boolean {
+  46 |   const trimmed = body.trim();
+  47 |   if (trimmed.length < 3) return false;
+  48 |   if (!trimmed.includes('-') && !trimmed.includes('|')) return false;
+  49 | 
+  50 |   // Reject prose sentences that happen to start with a single letter + pipe
+  51 |   const dashOrPipeCount = (trimmed.match(/[-|]/g) ?? []).length;
+  52 |   const digitCount = (trimmed.match(/\d/g) ?? []).length;
+  53 |   if (dashOrPipeCount + digitCount < 3) return false;
+  54 | 
+  55 |   // Ensure the body predominantly consists of tablature characters
+  56 |   if (!TAB_BODY_CHARS_REGEX.test(trimmed)) {
+  57 |     const validMatches = trimmed.match(/[-\d|hpbvrsxt<>()[\]/\\~^.*:\s]/g) ?? [];
+  58 |     if (validMatches.length / trimmed.length < 0.75) return false;
+  59 |   }
+  60 | 
+  61 |   return true;
+  62 | }
+  63 | 
+  64 | function parseLabeledStaffLine(line: string): { label: string; body: string } | null {
+  65 |   const match = LABELED_STAFF_REGEX.exec(line);
+  66 |   if (!match) return null;
+  67 |   const label = match[1];
+  68 |   const body = match[2];
+  69 |   if (!isPlausibleTabBody(body)) return null;
+  70 |   return { label, body };
+  71 | }
+  72 | 
+  73 | function defaultLabelsForCount(count: number): string[] {
+  74 |   if (count === 4) return ['1', '2', '3', '4'];
+  75 |   if (count === 5) return ['1', '2', '3', '4', '5'];
+  76 |   if (count === 6) return ['e', 'B', 'G', 'D', 'A', 'E'];
+  77 |   if (count === 7) return ['e', 'B', 'G', 'D', 'A', 'E', 'B'];
+  78 |   if (count === 8) return ['e', 'B', 'G', 'D', 'A', 'E', 'B', 'F#'];
+  79 |   return Array.from({ length: count }, (_, idx) => String(idx + 1));
+  80 | }
+  81 | 
+  82 | function looksLikeAlignedUnlabeledStaff(group: string[]): boolean {
+  83 |   if (group.length < 4) return false;
+  84 |   // Require similar lengths so random consecutive dash lines aren't merged
+  85 |   const lengths = group.map((l) => l.trim().length);
+  86 |   const minLen = Math.min(...lengths);
+  87 |   const maxLen = Math.max(...lengths);
+  88 |   if (minLen < 8 || maxLen - minLen > 12) return false;
+  89 | 
+  90 |   // If lines start with '|' (e.g. Mandolin-Wild's 4-string Kass' Theme), it's unmistakably a staff
+  91 |   if (group.every((l) => l.trimStart().startsWith('|'))) return true;
+  92 | 
+  93 |   // Otherwise require at least one digit or shared barline column
+  94 |   const hasDigit = group.some((l) => /\d/.test(l));
+  95 |   const hasPipe = group.every((l) => l.includes('|'));
+  96 |   return hasDigit || hasPipe;
+  97 | }
+  98 | function isUnlabeledStaffLine(line: string): boolean {
+  99 |   const trimmed = line.trim();
+ 100 |   if (trimmed.length < 10) return false;
+ 101 |   if (/^[#=*_-]+$/.test(trimmed) && !trimmed.includes('|')) {
+ 102 |     // Reject divider banners like "---------------" or "#---------#"
+ 103 |     return false;
+ 104 |   }
+ 105 |   if (!trimmed.includes('-')) return false;
+ 106 |   const dashCount = (trimmed.match(/-/g) ?? []).length;
+ 107 |   if (dashCount / trimmed.length < 0.35) return false;
+ 108 |   const validMatches = trimmed.match(/[-\d|hpbvrsxt<>()[\]/\\~^.*:\s]/g) ?? [];
+ 109 |   return validMatches.length / trimmed.length >= 0.85;
+ 110 | }
+ 111 | 
+ 112 | function padRows(rows: string[], fillChar = '-'): string[] {
+ 113 |   let maxLen = 0;
+ 114 |   for (const row of rows) {
+ 115 |     if (row.length > maxLen) maxLen = row.length;
+ 116 |   }
+ 117 |   return rows.map((row) => {
+ 118 |     if (row.length >= maxLen) return row;
+ 119 |     return row + fillChar.repeat(maxLen - row.length);
+ 120 |   });
+ 121 | }
+ 122 | 
+ 123 | /**
+ 124 |  * Trim any trailing trailing inline text/comment past the last barline only when
+ 125 |  * all rows share an identical barline ending structure, keeping alignment intact.
+ 126 |  */
+ 127 | function stripLeadingAndTrailingBarlines(bodies: string[]): {
+ 128 |   cleaned: string[];
+ 129 |   hadTrailingBar: boolean;
+ 130 | } {
+ 131 |   const trimmedRight = bodies.map((b) => b.replace(/\s+$/, ''));
+ 132 |   const maxLen = Math.max(...trimmedRight.map((b) => b.length), 0);
+ 133 |   const padded = trimmedRight.map((b) => b.padEnd(maxLen, '-'));
+ 134 | 
+ 135 |   let end = maxLen;
+ 136 |   while (end > 0 && padded.every((row) => row[end - 1] === '|')) {
+ 137 |     end -= 1;
+ 138 |   }
+ 139 | 
+ 140 |   let start = 0;
+ 141 |   while (start < end && padded.every((row) => row[start] === '|')) {
+ 142 |     start += 1;
+ 143 |   }
+ 144 | 
+ 145 |   return {
+ 146 |     cleaned: padded.map((row) => row.slice(start, end)),
+ 147 |     hadTrailingBar: end < maxLen,
+ 148 |   };
+ 149 | }
+ 150 | 
+ 151 | /**
+ 152 |  * Split aligned staff row bodies into measures using consensus barline columns.
+ 153 |  * Collapses consecutive barline columns (e.g. "||") so we never emit empty measures.
+ 154 |  */
+ 155 | function splitIntoMeasures(rawBodies: string[]): string[][] {
+ 156 |   if (rawBodies.length === 0) return [];
+ 157 |   const { cleaned } = stripLeadingAndTrailingBarlines(rawBodies);
+ 158 |   const width = cleaned[0]?.length ?? 0;
+ 159 |   if (width === 0) return [];
+ 160 | 
+ 161 |   // Identify columns where a majority (or all) of strings have a barline '|'
+ 162 |   // Requiring >= ceil(rows * 0.75) handles occasional typos in community tabs.
+ 163 |   const barCols: number[] = [];
+ 164 |   const threshold = Math.max(2, Math.ceil(cleaned.length * 0.75));
+ 165 |   for (let col = 0; col < width; col++) {
+ 166 |     let pipeCount = 0;
+ 167 |     for (const row of cleaned) {
+ 168 |       if (row[col] === '|') pipeCount += 1;
+ 169 |     }
+ 170 |     if (pipeCount >= threshold) {
+ 171 |       barCols.push(col);
+ 172 |     }
+ 173 |   }
+ 174 | 
+ 175 |   const measures: string[][] = [];
+ 176 |   let cursor = 0;
+ 177 | 
+ 178 |   for (const col of barCols) {
+ 179 |     if (col > cursor) {
+ 180 |       const slice = cleaned.map((row) => row.slice(cursor, col));
+ 181 |       if (slice.some((s) => s.length > 0)) {
+ 182 |         measures.push(slice);
+ 183 |       }
+ 184 |     }
+ 185 |     cursor = col + 1;
+ 186 |   }
+ 187 | 
+ 188 |   if (cursor < width) {
+ 189 |     const slice = cleaned.map((row) => row.slice(cursor, width));
+ 190 |     if (slice.some((s) => s.length > 0)) {
+ 191 |       measures.push(slice);
+ 192 |     }
+ 193 |   }
+ 194 | 
+ 195 |   if (measures.length === 0) {
+ 196 |     return [cleaned];
+ 197 |   }
+ 198 | 
+ 199 |   return measures;
+ 200 | }
+ 201 | 
+ 202 | function buildStaffBlock(strings: string[], rawBodies: string[]): StaffBlock {
+ 203 |   const padded = padRows(rawBodies.map((b) => b.replace(/\s+$/, '')), '-');
+ 204 |   const measures = splitIntoMeasures(padded);
+ 205 |   return {
+ 206 |     type: 'staff',
+ 207 |     strings,
+ 208 |     measures,
+ 209 |   };
+ 210 | }
+ 211 | 
+ 212 | /**
+ 213 |  * Parse raw ASCII tablature text into typed blocks of prose text and 6-string
+ 214 |  * (or 4/7/8-string) staves split into aligned measures.
+ 215 |  *
+ 216 |  * Pure TypeScript with zero DOM or Node dependencies.
+ 217 |  */
+ 218 | export function parseAsciiTab(raw: string): TabBlock[] {
+ 219 |   if (!raw || raw.trim().length === 0) return [];
+ 220 | 
+ 221 |   const normalized = raw.replace(/\r\n?/g, '\n');
+ 222 |   const lines = normalized.split('\n').map((line) => expandTabs(line, 4));
+ 223 | 
+ 224 |   const blocks: TabBlock[] = [];
+ 225 |   let pendingText: string[] = [];
+ 226 | 
+ 227 |   const flushText = () => {
+ 228 |     // Trim leading/trailing empty lines from text block boundaries while keeping internal blank lines
+ 229 |     while (pendingText.length > 0 && pendingText[0].trim() === '') {
+ 230 |       pendingText.shift();
+ 231 |     }
+ 232 |     while (pendingText.length > 0 && pendingText[pendingText.length - 1].trim() === '') {
+ 233 |       pendingText.pop();
+ 234 |     }
+ 235 |     if (pendingText.length > 0) {
+ 236 |       blocks.push({ type: 'text', lines: pendingText } satisfies TextBlock);
+ 237 |       pendingText = [];
+ 238 |     }
+ 239 |   };
+ 240 | 
+ 241 |   let i = 0;
+ 242 |   while (i < lines.length) {
+ 243 |     // 1. Check for a labeled staff starting at line i
+ 244 |     const labeledFirst = parseLabeledStaffLine(lines[i]);
+ 245 |     if (labeledFirst) {
+ 246 |       const strings: string[] = [labeledFirst.label];
+ 247 |       const bodies: string[] = [labeledFirst.body];
+ 248 |       let j = i + 1;
+ 249 |       while (j < lines.length) {
+ 250 |         const next = parseLabeledStaffLine(lines[j]);
+ 251 |         if (!next) break;
+ 252 |         strings.push(next.label);
+ 253 |         bodies.push(next.body);
+ 254 |         j += 1;
+ 255 |       }
+ 256 | 
+ 257 |       // Require at least 4 consecutive strings to be treated as a staff
+ 258 |       // (covers 4-string bass, 6-string guitar, 7/8-string guitar).
+ 259 |       if (strings.length >= 4) {
+ 260 |         flushText();
+ 261 |         // If someone stacked two 6-string staves back-to-back without a blank line,
+ 262 |         // split evenly into chunks of 6 when count is a multiple of 6 >= 12.
+ 263 |         if (strings.length >= 12 && strings.length % 6 === 0) {
+ 264 |           for (let offset = 0; offset < strings.length; offset += 6) {
+ 265 |             blocks.push(
+ 266 |               buildStaffBlock(strings.slice(offset, offset + 6), bodies.slice(offset, offset + 6)),
+ 267 |             );
+ 268 |           }
+ 269 |         } else {
+ 270 |           blocks.push(buildStaffBlock(strings, bodies));
+ 271 |         }
+ 272 |         i = j;
+ 273 |         continue;
+ 274 |       }
+ 275 |     }
+ 276 | 
+ 277 |     // 2. Check for an unlabeled staff (4–8 lines, e.g. mandolin, bass, guitar, 7-string)
+ 278 |     if (isUnlabeledStaffLine(lines[i])) {
+ 279 |       let j = i;
+ 280 |       while (j < lines.length && isUnlabeledStaffLine(lines[j])) {
+ 281 |         j += 1;
+ 282 |       }
+ 283 |       const runLength = j - i;
+ 284 |       if (runLength >= 4) {
+ 285 |         const groupSizes: number[] = [];
+ 286 |         if (runLength >= 6 && runLength % 6 === 0) {
+ 287 |           for (let offset = 0; offset < runLength; offset += 6) groupSizes.push(6);
+ 288 |         } else if (runLength >= 4 && runLength <= 8) {
+ 289 |           groupSizes.push(runLength);
+ 290 |         } else if (runLength >= 8 && runLength % 4 === 0) {
+ 291 |           for (let offset = 0; offset < runLength; offset += 4) groupSizes.push(4);
+ 292 |         }
+ 293 | 
+ 294 |         if (groupSizes.length > 0) {
+ 295 |           let cursor = i;
+ 296 |           let allValid = true;
+ 297 |           const groups: string[][] = [];
+ 298 |           for (const sz of groupSizes) {
+ 299 |             const group = lines.slice(cursor, cursor + sz).map((l) => l.trimEnd());
+ 300 |             if (!looksLikeAlignedUnlabeledStaff(group)) {
+ 301 |               allValid = false;
+ 302 |               break;
+ 303 |             }
+ 304 |             groups.push(group);
+ 305 |             cursor += sz;
+ 306 |           }
+ 307 | 
+ 308 |           if (allValid && groups.length > 0) {
+ 309 |             flushText();
+ 310 |             for (const group of groups) {
+ 311 |               const minIndent = Math.min(...group.map((l) => (l.match(/^\s*/) ?? [''])[0].length));
+ 312 |               const dedented = group.map((l) => l.slice(minIndent));
+ 313 |               blocks.push(buildStaffBlock(defaultLabelsForCount(group.length), dedented));
+ 314 |             }
+ 315 |             i = j;
+ 316 |             continue;
+ 317 |           }
+ 318 |         }
+ 319 |       }
+ 320 |     }
+ 321 | 
+ 322 |     pendingText.push(lines[i]);
+ 323 |     i += 1;
+ 324 |   }
+ 325 | 
+ 326 |   flushText();
+ 327 |   return blocks;
+ 328 | }
+ 329 | 
+ 330 | /**
+ 331 |  * Compute the prefix width for a staff's string labels plus the opening '|' barline.
+ 332 |  * Example: ['e', 'B', 'G', 'D', 'A', 'E'] -> 2 ("e|")
+ 333 |  *          ['Eb', 'Bb', 'Gb', 'Db', 'Ab', 'Eb'] -> 3 ("Eb|")
+ 334 |  */
+ 335 | export function getStaffPrefixWidth(strings: string[]): number {
+ 336 |   const maxLabel = Math.max(...strings.map((s) => s.length), 1);
+ 337 |   return maxLabel + 1;
+ 338 | }
+ 339 | 
+ 340 | /**
+ 341 |  * Choose a safe column index to break a wide/barless measure without slicing
+ 342 |  * across multi-digit frets (e.g. "12") or technique connectors (e.g. "5h7").
+ 343 |  */
+ 344 | function findSafeSplitColumn(measure: string[], maxContentWidth: number): number {
+ 345 |   const width = measure[0]?.length ?? 0;
+ 346 |   if (width <= maxContentWidth) return width;
+ 347 | 
+ 348 |   const minSearch = Math.max(1, Math.floor(maxContentWidth * 0.4));
+ 349 | 
+ 350 |   // Priority 1: every string has '-' or whitespace at `col`
+ 351 |   for (let col = maxContentWidth; col >= minSearch; col--) {
+ 352 |     if (measure.every((row) => QUIET_CHAR_REGEX.test(row[col - 1] ?? '-') && QUIET_CHAR_REGEX.test(row[col] ?? '-'))) {
+ 353 |       return col;
+ 354 |     }
+ 355 |   }
+ 356 | 
+ 357 |   // Priority 2: every string has '-' or whitespace immediately on the split edge (right before `col`)
+ 358 |   for (let col = maxContentWidth; col >= minSearch; col--) {
+ 359 |     if (measure.every((row) => QUIET_CHAR_REGEX.test(row[col] ?? '-'))) {
+ 360 |       return col;
+ 361 |     }
+ 362 |   }
+ 363 | 
+ 364 |   // Priority 3: do not split between two digits or across a technique connector
+ 365 |   for (let col = maxContentWidth; col >= minSearch; col--) {
+ 366 |     const splitsToken = measure.some((row) => {
+ 367 |       const left = row[col - 1] ?? '';
+ 368 |       const right = row[col] ?? '';
+ 369 |       if (DIGIT_REGEX.test(left) && DIGIT_REGEX.test(right)) return true;
+ 370 |       if (TECHNIQUE_CHAR_REGEX.test(left) || TECHNIQUE_CHAR_REGEX.test(right)) return true;
+ 371 |       if ((left === '<' || right === '>')) return true;
+ 372 |       return false;
+ 373 |     });
+ 374 |     if (!splitsToken) return col;
+ 375 |   }
+ 376 | 
+ 377 |   // Last resort: hard split at exact width so we never overflow
+ 378 |   return maxContentWidth;
+ 379 | }
+ 380 | 
+ 381 | /**
+ 382 |  * Exact character-column range for a portion of a measure placed inside a
+ 383 |  * reflowed staff chunk. Used to sync sliding playheads with rendered ASCII.
+ 384 |  */
+ 385 | export interface ReflowChunkMeasureRange {
+ 386 |   measureIndex: number;
+ 387 |   /** Inclusive start column within the original measure */
+ 388 |   origStartCol: number;
+ 389 |   /** Exclusive end column within the original measure */
+ 390 |   origEndCol: number;
+ 391 |   /** Inclusive start character index in the formatted chunk line (after `label|`) */
+ 392 |   textStartCol: number;
+ 393 |   /** Exclusive end character index in the formatted chunk line */
+ 394 |   textEndCol: number;
+ 395 | }
+ 396 | 
+ 397 | export interface ReflowedStaffChunk {
+ 398 |   staff: StaffBlock;
+ 399 |   prefixWidth: number;
+ 400 |   totalCols: number;
+ 401 |   ranges: ReflowChunkMeasureRange[];
+ 402 | }
+ 403 | 
+ 404 | function splitMeasureSafelyWithRanges(
+ 405 |   measure: string[],
+ 406 |   maxContentWidth: number,
+ 407 | ): Array<{ rows: string[]; origStartCol: number; origEndCol: number }> {
+ 408 |   const padded = padRows(measure, '-');
+ 409 |   const totalWidth = padded[0]?.length ?? 0;
+ 410 |   if (totalWidth <= maxContentWidth) {
+ 411 |     return [{ rows: padded, origStartCol: 0, origEndCol: totalWidth }];
+ 412 |   }
+ 413 | 
+ 414 |   const chunks: Array<{ rows: string[]; origStartCol: number; origEndCol: number }> = [];
+ 415 |   let offset = 0;
+ 416 | 
+ 417 |   while (totalWidth - offset > maxContentWidth) {
+ 418 |     const remaining = padded.map((row) => row.slice(offset));
+ 419 |     const splitCol = findSafeSplitColumn(remaining, maxContentWidth);
+ 420 |     chunks.push({
+ 421 |       rows: remaining.map((row) => row.slice(0, splitCol)),
+ 422 |       origStartCol: offset,
+ 423 |       origEndCol: offset + splitCol,
+ 424 |     });
+ 425 |     offset += splitCol;
+ 426 |   }
+ 427 | 
+ 428 |   if (offset < totalWidth) {
+ 429 |     chunks.push({
+ 430 |       rows: padded.map((row) => row.slice(offset)),
+ 431 |       origStartCol: offset,
+ 432 |       origEndCol: totalWidth,
+ 433 |     });
+ 434 |   }
+ 435 | 
+ 436 |   return chunks;
+ 437 | }
+ 438 | 
+ 439 | /**
+ 440 |  * Reflow a StaffBlock so that every emitted chunk renders within
+ 441 |  * `maxCharsPerLine` columns, returning exact original-to-rendered column maps
+ 442 |  * so audio playback cursors can slide accurately across reflowed ASCII staves.
+ 443 |  */
+ 444 | export function reflowStaffWithRanges(
+ 445 |   staff: StaffBlock,
+ 446 |   maxCharsPerLine: number,
+ 447 | ): ReflowedStaffChunk[] {
+ 448 |   if (staff.strings.length === 0 || staff.measures.length === 0) {
+ 449 |     return [];
+ 450 |   }
+ 451 | 
+ 452 |   const prefixWidth = getStaffPrefixWidth(staff.strings);
+ 453 |   // Reserve 1 column for the trailing closing '|'
+ 454 |   const budget = Math.max(8, Math.floor(maxCharsPerLine) - prefixWidth - 1);
+ 455 | 
+ 456 |   const chunks: ReflowedStaffChunk[] = [];
+ 457 |   let currentMeasures: string[][] = [];
+ 458 |   let currentRanges: ReflowChunkMeasureRange[] = [];
+ 459 |   let currentWidth = 0;
+ 460 | 
+ 461 |   const flushChunk = () => {
+ 462 |     if (currentMeasures.length > 0) {
+ 463 |       chunks.push({
+ 464 |         staff: {
+ 465 |           type: 'staff',
+ 466 |           strings: staff.strings,
+ 467 |           measures: currentMeasures,
+ 468 |         },
+ 469 |         prefixWidth,
+ 470 |         totalCols: prefixWidth + currentWidth + 1,
+ 471 |         ranges: currentRanges,
+ 472 |       });
+ 473 |       currentMeasures = [];
+ 474 |       currentRanges = [];
+ 475 |       currentWidth = 0;
+ 476 |     }
+ 477 |   };
+ 478 | 
+ 479 |   for (let measureIndex = 0; measureIndex < staff.measures.length; measureIndex++) {
+ 480 |     const rawMeasure = staff.measures[measureIndex];
+ 481 |     const measure = padRows(rawMeasure, '-');
+ 482 |     const measureWidth = measure[0]?.length ?? 0;
+ 483 |     if (measureWidth === 0) continue;
+ 484 | 
+ 485 |     if (measureWidth > budget) {
+ 486 |       // Flush any measures already queued so this wide measure starts cleanly
+ 487 |       flushChunk();
+ 488 |       const splitPieces = splitMeasureSafelyWithRanges(measure, budget);
+ 489 |       for (const piece of splitPieces) {
+ 490 |         const pieceWidth = piece.rows[0]?.length ?? 0;
+ 491 |         chunks.push({
+ 492 |           staff: {
+ 493 |             type: 'staff',
+ 494 |             strings: staff.strings,
+ 495 |             measures: [piece.rows],
+ 496 |           },
+ 497 |           prefixWidth,
+ 498 |           totalCols: prefixWidth + pieceWidth + 1,
+ 499 |           ranges: [
+ 500 |             {
+ 501 |               measureIndex,
+ 502 |               origStartCol: piece.origStartCol,
+ 503 |               origEndCol: piece.origEndCol,
+ 504 |               textStartCol: prefixWidth,
+ 505 |               textEndCol: prefixWidth + pieceWidth,
+ 506 |             },
+ 507 |           ],
+ 508 |         });
+ 509 |       }
+ 510 |       continue;
+ 511 |     }
+ 512 | 
+ 513 |     // Account for the '|' separator between measures in the same chunk
+ 514 |     const separatorWidth = currentMeasures.length > 0 ? 1 : 0;
+ 515 |     if (currentWidth + separatorWidth + measureWidth > budget) {
+ 516 |       flushChunk();
+ 517 |     }
+ 518 | 
+ 519 |     const activeSeparator = currentMeasures.length > 0 ? 1 : 0;
+ 520 |     const textStartCol = prefixWidth + currentWidth + activeSeparator;
+ 521 |     currentMeasures.push(measure);
+ 522 |     currentRanges.push({
+ 523 |       measureIndex,
+ 524 |       origStartCol: 0,
+ 525 |       origEndCol: measureWidth,
+ 526 |       textStartCol,
+ 527 |       textEndCol: textStartCol + measureWidth,
+ 528 |     });
+ 529 |     currentWidth += activeSeparator + measureWidth;
+ 530 |   }
+ 531 | 
+ 532 |   flushChunk();
+ 533 |   return chunks;
+ 534 | }
+ 535 | 
+ 536 | /**
+ 537 |  * Reflow a StaffBlock so that every emitted chunk renders within
+ 538 |  * `maxCharsPerLine` columns (including string label prefix and closing barline).
+ 539 |  * Preserves exact vertical column alignment across all strings in every chunk.
+ 540 |  */
+ 541 | export function reflowStaff(staff: StaffBlock, maxCharsPerLine: number): StaffBlock[] {
+ 542 |   return reflowStaffWithRanges(staff, maxCharsPerLine).map((chunk) => chunk.staff);
+ 543 | }
+ 544 | 
+ 545 | /**
+ 546 |  * Render a StaffBlock back into a crisp aligned multiline ASCII string.
+ 547 |  */
+ 548 | export function formatStaffBlock(staff: StaffBlock): string {
+ 549 |   const maxLabel = Math.max(...staff.strings.map((s) => s.length), 1);
+ 550 |   return staff.strings
+ 551 |     .map((label, stringIdx) => {
+ 552 |       const paddedLabel = label.padStart(maxLabel, ' ');
+ 553 |       const body = staff.measures.map((m) => m[stringIdx] ?? '').join('|');
+ 554 |       return `${paddedLabel}|${body}|`;
+ 555 |     })
+ 556 |     .join('\n');
+ 557 | }
+ 558 | 
+ 559 | /**
+ 560 |  * Calculate the safe maximum characters per line for a monospace tab reader.
+ 561 |  * Uses a conservative 0.62 char-width-to-font-size ratio to prevent accidental
+ 562 |  * horizontal wrapping/overflow across iOS, Android, and desktop/mobile web fonts.
+ 563 |  */
+ 564 | export function calculateMaxCharsPerLine(
+ 565 |   containerWidthPx: number,
+ 566 |   fontSizePx: number,
+ 567 |   horizontalPaddingPx = 24,
+ 568 |   charWidthRatio = 0.62,
+ 569 | ): number {
+ 570 |   const usableWidth = Math.max(120, containerWidthPx - horizontalPaddingPx);
+ 571 |   const charWidth = Math.max(4, fontSizePx * charWidthRatio);
+ 572 |   return Math.max(20, Math.floor(usableWidth / charWidth));
+ 573 | }
+
+=== FILE: packages/shared/src/asciiPlayback.ts ===
+   1 | import { parseAsciiTab } from './asciiParser';
+   2 | import type { StaffBlock } from './types';
+   3 | 
+   4 | export type PlaybackFeel = 'half' | 'normal' | 'double';
+   5 | 
+   6 | export interface GuitarVoiceOption {
+   7 |   id: 'steel' | 'nylon' | 'clean' | 'overdrive' | 'bass';
+   8 |   label: string;
+   9 |   program: number;
+  10 | }
+  11 | 
+  12 | export const GUITAR_VOICES: readonly GuitarVoiceOption[] = [
+  13 |   { id: 'steel', label: 'Steel', program: 25 },
+  14 |   { id: 'nylon', label: 'Nylon', program: 24 },
+  15 |   { id: 'clean', label: 'Clean', program: 27 },
+  16 |   { id: 'overdrive', label: 'Overdrive', program: 29 },
+  17 |   { id: 'bass', label: 'Bass', program: 33 },
+  18 | ] as const;
+  19 | 
+  20 | export type PlaybackTechnique =
+  21 |   | 'normal'
+  22 |   | 'hammer'
+  23 |   | 'pull'
+  24 |   | 'slide'
+  25 |   | 'tap'
+  26 |   | 'bend'
+  27 |   | 'bend_release'
+  28 |   | 'harmonic'
+  29 |   | 'pinch_harmonic'
+  30 |   | 'dead'
+  31 |   | 'vibrato'
+  32 |   | 'ghost';
+  33 | 
+  34 | export interface PlaybackNote {
+  35 |   /** 0-based index into staff.strings (0 = top/highest string e.g. high e) */
+  36 |   stringIndex: number;
+  37 |   /** 1-based alphaTab string number (1 = highest string, 6 = lowest E) */
+  38 |   alphaString: number;
+  39 |   fret: number;
+  40 |   technique: PlaybackTechnique;
+  41 |   /** Quarter-tones for bend/release targets (e.g. whole step = 4, half step = 2) */
+  42 |   bendValue?: number;
+  43 |   /** True when palm-muted (from `PM---|` annotation row above staff) */
+  44 |   palmMute?: boolean;
+  45 |   /** True when allowed to ring (from `L` / `let ring---|` marker) */
+  46 |   letRing?: boolean;
+  47 | }
+  48 | 
+  49 | export interface PlaybackEvent {
+  50 |   columnIndex: number;
+  51 |   /** Quantized alphaTex duration denominator: 1, 2, 4, 8, 16, or 32 */
+  52 |   durationDenom: 1 | 2 | 4 | 8 | 16 | 32;
+  53 |   /** True when event is a dotted duration (e.g. :4 r{d} = 3 eighth notes) */
+  54 |   dotted?: boolean;
+  55 |   /** Duration in exact 1/16th-note units (1..16) */
+  56 |   sixteenthUnits?: number;
+  57 |   /** True when event is a rest (leading dash gap before first note in a bar) */
+  58 |   isRest: boolean;
+  59 |   notes: PlaybackNote[];
+  60 | }
+  61 | 
+  62 | export interface PlaybackMeasure {
+  63 |   staffIndex: number;
+  64 |   measureIndex: number;
+  65 |   width: number;
+  66 |   events: PlaybackEvent[];
+  67 | }
+  68 | 
+  69 | export interface PlaybackMetadata {
+  70 |   bpm: number;
+  71 |   capo: number;
+  72 |   tuning: string[];
+  73 | }
+  74 | 
+  75 | export interface BarCursorAnchor {
+  76 |   /** Normalized progress within the bar (0..1) */
+  77 |   progress: number;
+  78 |   /** Exact character column in the original measure */
+  79 |   col: number;
+  80 | }
+  81 | 
+  82 | export interface BarStaffMapping {
+  83 |   staffIndex: number;
+  84 |   measureIndex: number;
+  85 |   /** Inclusive start column within the original measure */
+  86 |   startCol: number;
+  87 |   /** Exclusive end column within the original measure */
+  88 |   endCol: number;
+  89 |   /** Exact event-synced tick-to-column anchors preventing jumps across blank space */
+  90 |   anchors: BarCursorAnchor[];
+  91 | }
+  92 | 
+  93 | export interface CompiledAsciiPlayback {
+  94 |   alphaTex: string | null;
+  95 |   measures: PlaybackMeasure[];
+  96 |   /** Maps alphaTex 0-based bar index -> { staffIndex, measureIndex, startCol, endCol } */
+  97 |   barToStaffMap: BarStaffMapping[];
+  98 |   totalBars: number;
+  99 |   detectedBpm: number;
+ 100 |   detectedCapo: number;
+ 101 |   tuning: string[];
+ 102 |   estimatedDurationSec: number;
+ 103 | }
+ 104 | 
+ 105 | export interface CompileAsciiOptions {
+ 106 |   title?: string;
+ 107 |   tuningHint?: string;
+ 108 |   bpmOverride?: number;
+ 109 |   program?: number;
+ 110 |   feel?: PlaybackFeel;
+ 111 | }
+ 112 | 
+ 113 | const STANDARD_6_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'E2'];
+ 114 | const DROP_D_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'D2'];
+ 115 | const HALF_STEP_DOWN_TUNING = ['Eb4', 'Bb3', 'Gb3', 'Db3', 'Ab2', 'Eb2'];
+ 116 | const D_STANDARD_TUNING = ['D4', 'A3', 'F3', 'C3', 'G2', 'D2'];
+ 117 | const STANDARD_4_BASS_TUNING = ['G2', 'D2', 'A1', 'E1'];
+ 118 | const STANDARD_7_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'E2', 'B1'];
+ 119 | 
+ 120 | /**
+ 121 |  * Extract BPM tempo, capo fret, and guitar tuning from ASCII tab headers.
+ 122 |  */
+ 123 | export function extractPlaybackMetadata(
+ 124 |   rawContent: string,
+ 125 |   tuningHint?: string,
+ 126 |   stringCount = 6,
+ 127 | ): PlaybackMetadata {
+ 128 |   const combinedHeader = `${tuningHint ?? ''}\n${rawContent.slice(0, 1200)}`;
+ 129 | 
+ 130 |   // 1. Tempo / BPM
+ 131 |   let bpm = 110;
+ 132 |   const tempoMatch =
+ 133 |     combinedHeader.match(/(?:tempo|bpm)\s*[:=≈~]?\s*(\d{2,3})/i) ??
+ 134 |     combinedHeader.match(/(\d{2,3})\s*bpm\b/i);
+ 135 |   if (tempoMatch) {
+ 136 |     const parsed = Number(tempoMatch[1]);
+ 137 |     if (Number.isFinite(parsed) && parsed >= 40 && parsed <= 240) {
+ 138 |       bpm = parsed;
+ 139 |     }
+ 140 |   }
+ 141 | 
+ 142 |   // 2. Capo
+ 143 |   let capo = 0;
+ 144 |   const capoMatch =
+ 145 |     combinedHeader.match(/capo\s+(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?/i) ??
+ 146 |     combinedHeader.match(/capo\s*[:=]\s*(\d{1,2})/i);
+ 147 |   if (capoMatch) {
+ 148 |     const parsed = Number(capoMatch[1]);
+ 149 |     if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 12) {
+ 150 |       capo = parsed;
+ 151 |     }
+ 152 |   }
+ 153 | 
+ 154 |   // 3. Tuning
+ 155 |   const lower = combinedHeader.toLowerCase();
+ 156 |   let tuning: string[];
+ 157 |   if (stringCount === 4) {
+ 158 |     tuning = [...STANDARD_4_BASS_TUNING];
+ 159 |   } else if (stringCount === 7) {
+ 160 |     tuning = [...STANDARD_7_TUNING];
+ 161 |   } else if (/drop\s*d\b|d\s*a\s*d\s*g\s*b\s*e/i.test(lower)) {
+ 162 |     tuning = [...DROP_D_TUNING];
+ 163 |   } else if (/eb\s*standard|half[\s-]*step\s*down|d#\s*standard/i.test(lower)) {
+ 164 |     tuning = [...HALF_STEP_DOWN_TUNING];
+ 165 |   } else if (/d\s*standard|whole[\s-]*step\s*down/i.test(lower)) {
+ 166 |     tuning = [...D_STANDARD_TUNING];
+ 167 |   } else {
+ 168 |     tuning = [...STANDARD_6_TUNING];
+ 169 |   }
+ 170 | 
+ 171 |   return { bpm, capo, tuning };
+ 172 | }
+ 173 | 
+ 174 | interface RawMeasureEvent {
+ 175 |   columnIndex: number;
+ 176 |   notes: PlaybackNote[];
+ 177 | }
+ 178 | 
+ 179 | interface ParsedFullMeasure {
+ 180 |   staffIndex: number;
+ 181 |   staff: StaffBlock;
+ 182 |   measureIndex: number;
+ 183 |   width: number;
+ 184 |   rawEvents: RawMeasureEvent[];
+ 185 | }
+ 186 | 
+ 187 | /**
+ 188 |  * Supported single-token durations expressed in exact 1/16th-note units:
+ 189 |  * 1 (:16), 2 (:8), 3 (:8{d}), 4 (:4), 6 (:4{d}), 8 (:2), 12 (:2{d}), 16 (:1)
+ 190 |  */
+ 191 | const SUPPORTED_SIXTEENTH_UNITS: ReadonlyArray<{
+ 192 |   units: number;
+ 193 |   denom: 1 | 2 | 4 | 8 | 16;
+ 194 |   dotted: boolean;
+ 195 | }> = [
+ 196 |   { units: 1, denom: 16, dotted: false },
+ 197 |   { units: 2, denom: 8, dotted: false },
+ 198 |   { units: 3, denom: 8, dotted: true },
+ 199 |   { units: 4, denom: 4, dotted: false },
+ 200 |   { units: 6, denom: 4, dotted: true },
+ 201 |   { units: 8, denom: 2, dotted: false },
+ 202 |   { units: 12, denom: 2, dotted: true },
+ 203 |   { units: 16, denom: 1, dotted: false },
+ 204 | ];
+ 205 | 
+ 206 | const MAX_BAR_UNITS = 16;
+ 207 | const MAX_ALPHA_TS_NUMERATOR = 32;
+ 208 | 
+ 209 | function gcd(a: number, b: number): number {
+ 210 |   let x = Math.abs(Math.round(a));
+ 211 |   let y = Math.abs(Math.round(b));
+ 212 |   while (y !== 0) {
+ 213 |     const t = y;
+ 214 |     y = x % y;
+ 215 |     x = t;
+ 216 |   }
+ 217 |   return Math.max(1, x);
+ 218 | }
+ 219 | 
+ 220 | /**
+ 221 |  * Reduce a bar's total 1/16th-note units to an exact alphaTex time signature
+ 222 |  * `num / denom` that alphaTab guarantees will neither overflow nor pad silence.
+ 223 |  */
+ 224 | function exactTimeSignatureForUnits(totalUnits: number): { num: number; denom: number } {
+ 225 |   const safeUnits = Math.max(1, Math.round(totalUnits));
+ 226 |   const divisor = gcd(safeUnits, 16);
+ 227 |   let num = safeUnits / divisor;
+ 228 |   let denom = 16 / divisor;
+ 229 |   // alphaTab supports time signature numerators up to 32
+ 230 |   while (num > MAX_ALPHA_TS_NUMERATOR && denom > 1 && num % 2 === 0) {
+ 231 |     num /= 2;
+ 232 |     denom /= 2;
+ 233 |   }
+ 234 |   // Keep at least quarter-note beat subdivision so metronome & count-in click naturally (4/4 instead of 1/1)
+ 235 |   while (denom < 4 && num * 2 <= MAX_ALPHA_TS_NUMERATOR) {
+ 236 |     num *= 2;
+ 237 |     denom *= 2;
+ 238 |   }
+ 239 |   if (num > MAX_ALPHA_TS_NUMERATOR) {
+ 240 |     num = MAX_ALPHA_TS_NUMERATOR;
+ 241 |   }
+ 242 |   return { num, denom };
+ 243 | }
+ 244 | 
+ 245 | function quantizeToSixteenthUnits(
+ 246 |   deltaCols: number,
+ 247 |   colsPerBeat: number,
+ 248 |   feel: PlaybackFeel,
+ 249 | ): { units: number; denom: 1 | 2 | 4 | 8 | 16; dotted: boolean } {
+ 250 |   // feel = 'double' plays 2x faster (half the beat value); 'half' plays 2x slower (double the beat value)
+ 251 |   const feelDivisor = feel === 'half' ? 0.5 : feel === 'double' ? 2 : 1;
+ 252 |   const beats = deltaCols / Math.max(1, colsPerBeat) / feelDivisor;
+ 253 |   const targetUnits = Math.max(1, Math.min(16, beats * 4));
+ 254 | 
+ 255 |   let best = SUPPORTED_SIXTEENTH_UNITS[0];
+ 256 |   let bestDiff = Math.abs(targetUnits - best.units);
+ 257 |   for (let i = 1; i < SUPPORTED_SIXTEENTH_UNITS.length; i++) {
+ 258 |     const candidate = SUPPORTED_SIXTEENTH_UNITS[i];
+ 259 |     const diff = Math.abs(targetUnits - candidate.units);
+ 260 |     if (diff < bestDiff) {
+ 261 |       best = candidate;
+ 262 |       bestDiff = diff;
+ 263 |     }
+ 264 |   }
+ 265 |   return best;
+ 266 | }
+ 267 | 
+ 268 | interface StaffAnnotationSpans {
+ 269 |   palmMute: Array<[number, number]>;
+ 270 |   letRing: Array<[number, number]>;
+ 271 |   naturalHarmonic: Array<[number, number]>;
+ 272 |   pinchHarmonic: Array<[number, number]>;
+ 273 | }
+ 274 | 
+ 275 | function emptyAnnotations(): StaffAnnotationSpans {
+ 276 |   return { palmMute: [], letRing: [], naturalHarmonic: [], pinchHarmonic: [] };
+ 277 | }
+ 278 | 
+ 279 | function isColumnInSpans(col: number, spans: Array<[number, number]>): boolean {
+ 280 |   return spans.some(([s, e]) => col >= s && col < e);
+ 281 | }
+ 282 | 
+ 283 | /**
+ 284 |  * Scan prose lines immediately above a staff block for aligned expression spans
+ 285 |  * such as `PM------|`, `P.M.----|`, `let ring----|`, `L------|`, `NH---|`, `PH---|`.
+ 286 |  */
+ 287 | function parseAnnotationLine(
+ 288 |   line: string,
+ 289 |   target: StaffAnnotationSpans,
+ 290 |   prefixWidth = 2,
+ 291 | ): void {
+ 292 |   // Don't mistake prose lines like "Tempo: 128 BPM" for palm-mute/harmonic rows
+ 293 |   if (/^\s*(tempo|bpm|tuning|capo|song|game|artist|composer|arranged|transcribed|tabbed|title)\s*[:=]/i.test(line)) {
+ 294 |     return;
+ 295 |   }
+ 296 |   const pipeIdx = line.indexOf('|');
+ 297 |   const isStaffAligned = pipeIdx >= 0 && pipeIdx <= 4;
+ 298 |   const startShift = isStaffAligned ? -(pipeIdx + 1) : -prefixWidth;
+ 299 | 
+ 300 |   const patterns: Array<{ regex: RegExp; bucket: keyof StaffAnnotationSpans }> = [
+ 301 |     { regex: /(?:^|[\s|])(P\.?M\.?[-_~=.]{1,}\|?)/gi, bucket: 'palmMute' },
+ 302 |     { regex: /(?:^|[\s|])(let\s+ring[-_~=.]{0,}\|?)/gi, bucket: 'letRing' },
+ 303 |     { regex: /(?:^|[\s|])(L[-_~=.]{2,}\|?)/g, bucket: 'letRing' },
+ 304 |     { regex: /(?:^|[\s|])(N\.?H\.?[-_~=.]{1,}\|?)/gi, bucket: 'naturalHarmonic' },
+ 305 |     { regex: /(?:^|[\s|])((?:P\.?H\.?|A\.?H\.?)[-_~=.]{1,}\|?)/gi, bucket: 'pinchHarmonic' },
+ 306 |   ];
+ 307 |   for (const { regex, bucket } of patterns) {
+ 308 |     let m: RegExpExecArray | null;
+ 309 |     while ((m = regex.exec(line)) !== null) {
+ 310 |       const token = m[1];
+ 311 |       const tokenOffset = m.index + m[0].indexOf(token);
+ 312 |       const start = Math.max(0, tokenOffset + startShift);
+ 313 |       const end = Math.max(start + 1, tokenOffset + token.length + startShift);
+ 314 |       target[bucket].push([start, end]);
+ 315 |     }
+ 316 |   }
+ 317 | }
+ 318 | 
+ 319 | function detectTechnique(
+ 320 |   row: string,
+ 321 |   startCol: number,
+ 322 |   endCol: number,
+ 323 |   fret: number,
+ 324 | ): { technique: PlaybackTechnique; bendValue?: number; letRing?: boolean } {
+ 325 |   const before = startCol > 0 ? row[startCol - 1] ?? '' : '';
+ 326 |   const before2 = startCol > 1 ? row[startCol - 2] ?? '' : '';
+ 327 |   const after = row[endCol] ?? '';
+ 328 |   const afterRest = row.slice(endCol);
+ 329 | 
+ 330 |   const letRing = after === 'L' || after === 'l' || (afterRest.length >= 2 && afterRest.startsWith('~L'));
+ 331 | 
+ 332 |   // Harmonics: natural `<12>` or pinch/artificial `[5]` / `*`
+ 333 |   if (before === '<' && after === '>') return { technique: 'harmonic', letRing };
+ 334 |   if (before === '[' && after === ']') return { technique: 'pinch_harmonic', letRing };
+ 335 |   if (after === '*') return { technique: 'pinch_harmonic', letRing };
+ 336 | 
+ 337 |   // Right-hand tapping: `t12` or `5t12`
+ 338 |   if (before === 't' || before === 'T') return { technique: 'tap', letRing };
+ 339 | 
+ 340 |   // Ghost / grace note: `g5` or `(5)`
+ 341 |   if (before === 'g' || before === 'G' || (before === '(' && after === ')' && before2 !== ' ')) {
+ 342 |     return { technique: 'ghost', letRing };
+ 343 |   }
+ 344 | 
+ 345 |   // Bend & optional target / release: `7b9r7`, `7b9`, `7b`
+ 346 |   if (after === 'b' || after === 'B') {
+ 347 |     const targetMatch = afterRest.match(/^[bB](\d{1,2})(r\d{1,2})?/i);
+ 348 |     if (targetMatch) {
+ 349 |       const targetFret = Number(targetMatch[1]);
+ 350 |       const diff = Number.isFinite(targetFret) ? targetFret - fret : 2;
+ 351 |       const bendValue = Math.max(1, Math.min(8, Math.abs(diff) * 2 || 4));
+ 352 |       if (targetMatch[2]) {
+ 353 |         return { technique: 'bend_release', bendValue, letRing };
+ 354 |       }
+ 355 |       return { technique: 'bend', bendValue, letRing };
+ 356 |     }
+ 357 |     return { technique: 'bend', bendValue: 4, letRing };
+ 358 |   }
+ 359 | 
+ 360 |   if (after === 'h' || after === 'H') return { technique: 'hammer', letRing };
+ 361 |   if (after === 'p' || after === 'P') return { technique: 'pull', letRing };
+ 362 |   if (after === '/' || after === '\\' || after === 's' || after === 'S') {
+ 363 |     return { technique: 'slide', letRing };
+ 364 |   }
+ 365 |   if (after === 't' || after === 'T') return { technique: 'tap', letRing };
+ 366 |   if (after === '~' || after === 'v' || after === 'V') return { technique: 'vibrato', letRing };
+ 367 |   return { technique: 'normal', letRing };
+ 368 | }
+ 369 | 
+ 370 | function extractRawMeasureEvents(
+ 371 |   staff: StaffBlock,
+ 372 |   measure: string[],
+ 373 |   annotations: StaffAnnotationSpans,
+ 374 |   measureOffsetCols: number,
+ 375 | ): { rawEvents: RawMeasureEvent[]; width: number } {
+ 376 |   const numStrings = staff.strings.length;
+ 377 |   const width = Math.max(...measure.map((r) => r.length), 0);
+ 378 |   if (numStrings === 0 || width === 0) return { rawEvents: [], width: 0 };
+ 379 | 
+ 380 |   const rawEvents: RawMeasureEvent[] = [];
+ 381 |   let col = 0;
+ 382 | 
+ 383 |   while (col < width) {
+ 384 |     const notes: PlaybackNote[] = [];
+ 385 |     let maxStep = 1;
+ 386 |     const globalCol = measureOffsetCols + col;
+ 387 |     const isPalmMuted = isColumnInSpans(globalCol, annotations.palmMute);
+ 388 |     const isLetRingSpan = isColumnInSpans(globalCol, annotations.letRing);
+ 389 |     const isNhSpan = isColumnInSpans(globalCol, annotations.naturalHarmonic);
+ 390 |     const isPhSpan = isColumnInSpans(globalCol, annotations.pinchHarmonic);
+ 391 | 
+ 392 |     for (let s = 0; s < numStrings; s++) {
+ 393 |       const row = measure[s] ?? '';
+ 394 |       const ch = row[col] ?? '-';
+ 395 | 
+ 396 |       // Dead / muted note ('x' or 'X')
+ 397 |       if (ch === 'x' || ch === 'X') {
+ 398 |         notes.push({
+ 399 |           stringIndex: s,
+ 400 |           alphaString: s + 1,
+ 401 |           fret: 0,
+ 402 |           technique: 'dead',
+ 403 |           palmMute: isPalmMuted || undefined,
+ 404 |         });
+ 405 |         continue;
+ 406 |       }
+ 407 | 
+ 408 |       // Fret number (ignore continuation digits of a multi-digit fret)
+ 409 |       if (ch >= '0' && ch <= '9') {
+ 410 |         const prev = col > 0 ? row[col - 1] ?? '-' : '-';
+ 411 |         if (prev >= '0' && prev <= '9') continue;
+ 412 | 
+ 413 |         let end = col + 1;
+ 414 |         while (end < row.length && row[end] >= '0' && row[end] <= '9') {
+ 415 |           end += 1;
+ 416 |         }
+ 417 |         const fret = Number(row.slice(col, end));
+ 418 |         if (Number.isFinite(fret) && fret >= 0 && fret <= 24) {
+ 419 |           const detected = detectTechnique(row, col, end, fret);
+ 420 |           const technique =
+ 421 |             detected.technique === 'normal' && isNhSpan
+ 422 |               ? 'harmonic'
+ 423 |               : detected.technique === 'normal' && isPhSpan
+ 424 |                 ? 'pinch_harmonic'
+ 425 |                 : detected.technique;
+ 426 |           notes.push({
+ 427 |             stringIndex: s,
+ 428 |             alphaString: s + 1,
+ 429 |             fret,
+ 430 |             technique,
+ 431 |             bendValue: detected.bendValue,
+ 432 |             palmMute: isPalmMuted || undefined,
+ 433 |             letRing: detected.letRing || isLetRingSpan || undefined,
+ 434 |           });
+ 435 |           if (end - col > maxStep) maxStep = end - col;
+ 436 |         }
+ 437 |       }
+ 438 |     }
+ 439 | 
+ 440 |     if (notes.length > 0) {
+ 441 |       rawEvents.push({ columnIndex: col, notes });
+ 442 |     }
+ 443 |     col += maxStep;
+ 444 |   }
+ 445 | 
+ 446 |   return { rawEvents, width };
+ 447 | }
+ 448 | 
+ 449 | /**
+ 450 |  * Estimate a single consistent column-to-beat scale across the whole tab
+ 451 |  * from median inter-note spacing so sparse bars don't crawl and dense riffs
+ 452 |  * don't race.
+ 453 |  */
+ 454 | function estimateGlobalTiming(measures: ParsedFullMeasure[]): {
+ 455 |   colsPerBeat: number;
+ 456 |   medianGap: number;
+ 457 | } {
+ 458 |   const gaps: number[] = [];
+ 459 |   for (const m of measures) {
+ 460 |     for (let i = 1; i < m.rawEvents.length; i++) {
+ 461 |       const delta = m.rawEvents[i].columnIndex - m.rawEvents[i - 1].columnIndex;
+ 462 |       if (delta >= 1 && delta <= 16) {
+ 463 |         gaps.push(delta);
+ 464 |       }
+ 465 |     }
+ 466 |   }
+ 467 |   if (gaps.length === 0) return { colsPerBeat: 4, medianGap: 2 };
+ 468 |   gaps.sort((a, b) => a - b);
+ 469 |   const medianGap = gaps[Math.floor(gaps.length / 2)];
+ 470 |   // Dense tabs (typical gap 2–5 cols) treat median gap as an 8th note (0.5 beat).
+ 471 |   // Sparse chord tabs (median gap >= 6 cols) treat it as a quarter note (1 beat).
+ 472 |   const rawColsPerBeat = medianGap >= 6 ? medianGap : medianGap * 2;
+ 473 |   return {
+ 474 |     colsPerBeat: Math.max(3, Math.min(10, rawColsPerBeat)),
+ 475 |     medianGap,
+ 476 |   };
+ 477 | }
+ 478 | 
+ 479 | function buildMeasureEvents(
+ 480 |   parsed: ParsedFullMeasure,
+ 481 |   colsPerBeat: number,
+ 482 |   medianGap: number,
+ 483 |   nextMeasureFirstCol: number | null,
+ 484 |   feel: PlaybackFeel,
+ 485 | ): PlaybackEvent[] {
+ 486 |   const { rawEvents, width } = parsed;
+ 487 |   if (rawEvents.length === 0) return [];
+ 488 | 
+ 489 |   const events: PlaybackEvent[] = [];
+ 490 |   const marginThreshold = Math.max(3, medianGap + 2);
+ 491 | 
+ 492 |   // Only emit a leading rest when opening dash space is unmistakably wider
+ 493 |   // than standard ASCII tab padding (`e|---0`), preventing pauses at line wraps.
+ 494 |   const firstCol = rawEvents[0].columnIndex;
+ 495 |   if (firstCol > marginThreshold) {
+ 496 |     const trimmedLeading = Math.max(1, firstCol - Math.min(2, medianGap));
+ 497 |     const restQ = quantizeToSixteenthUnits(
+ 498 |       Math.min(trimmedLeading, colsPerBeat * 1.5),
+ 499 |       colsPerBeat,
+ 500 |       feel,
+ 501 |     );
+ 502 |     events.push({
+ 503 |       columnIndex: 0,
+ 504 |       durationDenom: restQ.denom,
+ 505 |       dotted: restQ.dotted,
+ 506 |       sixteenthUnits: restQ.units,
+ 507 |       isRest: true,
+ 508 |       notes: [],
+ 509 |     });
+ 510 |   }
+ 511 | 
+ 512 |   let maxInternalGap = medianGap;
+ 513 |   for (let i = 1; i < rawEvents.length; i++) {
+ 514 |     const g = rawEvents[i].columnIndex - rawEvents[i - 1].columnIndex;
+ 515 |     if (g > maxInternalGap) maxInternalGap = g;
+ 516 |   }
+ 517 | 
+ 518 |   for (let i = 0; i < rawEvents.length; i++) {
+ 519 |     const curr = rawEvents[i];
+ 520 |     const hasNext = i + 1 < rawEvents.length;
+ 521 |     const rawDelta = hasNext
+ 522 |       ? rawEvents[i + 1].columnIndex - curr.columnIndex
+ 523 |       : width - curr.columnIndex;
+ 524 | 
+ 525 |     let delta: number;
+ 526 |     if (hasNext) {
+ 527 |       delta = Math.max(1, rawDelta);
+ 528 |     } else {
+ 529 |       const prevDelta =
+ 530 |         i > 0 ? curr.columnIndex - rawEvents[i - 1].columnIndex : medianGap;
+ 531 |       const nextStartsImmediately =
+ 532 |         nextMeasureFirstCol !== null && nextMeasureFirstCol <= marginThreshold;
+ 533 |       const isModestTrailingPadding = rawDelta <= Math.round(medianGap * 2.2);
+ 534 |       const hasBigInternalHold = maxInternalGap >= Math.max(6, Math.round(medianGap * 2.5));
+ 535 | 
+ 536 |       if (isModestTrailingPadding) {
+ 537 |         // Normal bar/line wrap margin: snap cleanly to the measure's rhythmic pulse
+ 538 |         // so the last note doesn't drag before the next line's downbeat.
+ 539 |         delta = Math.max(1, Math.min(rawDelta, Math.max(medianGap, prevDelta)));
+ 540 |       } else if (nextStartsImmediately && !hasBigInternalHold && rawEvents.length > 1) {
+ 541 |         // Uniform phrase padded out to a right margin before an immediate continuation
+ 542 |         delta = Math.max(1, Math.min(colsPerBeat, Math.max(medianGap, prevDelta)));
+ 543 |       } else {
+ 544 |         // Genuine held note at the end of a phrase (capped so transitions stay responsive)
+ 545 |         delta = Math.max(1, Math.min(rawDelta, Math.round(colsPerBeat * 1.5)));
+ 546 |       }
+ 547 |     }
+ 548 |     const q = quantizeToSixteenthUnits(delta, colsPerBeat, feel);
+ 549 | 
+ 550 |     const nextNotes = hasNext ? rawEvents[i + 1].notes : [];
+ 551 |     const notes: PlaybackNote[] = curr.notes.map((n) => {
+ 552 |       if (n.technique === 'hammer' || n.technique === 'pull') {
+ 553 |         const sameStringFollows =
+ 554 |           hasNext &&
+ 555 |           rawDelta <= colsPerBeat * 1.1 &&
+ 556 |           nextNotes.some((nn) => nn.alphaString === n.alphaString);
+ 557 |         if (!sameStringFollows) {
+ 558 |           return { ...n, technique: 'normal' };
+ 559 |         }
+ 560 |       }
+ 561 |       return n;
+ 562 |     });
+ 563 | 
+ 564 |     events.push({
+ 565 |       columnIndex: curr.columnIndex,
+ 566 |       durationDenom: q.denom,
+ 567 |       dotted: q.dotted,
+ 568 |       sixteenthUnits: q.units,
+ 569 |       isRest: false,
+ 570 |       notes,
+ 571 |     });
+ 572 |   }
+ 573 | 
+ 574 |   return events;
+ 575 | }
+ 576 | 
+ 577 | /**
+ 578 |  * Partition a measure's quantized events into one or more bars without ever
+ 579 |  * slicing inside a note sustain or exceeding alphaTab's bar-length limits.
+ 580 |  */
+ 581 | function partitionMeasureIntoBars(
+ 582 |   events: PlaybackEvent[],
+ 583 |   measureWidth: number,
+ 584 | ): Array<{ events: PlaybackEvent[]; startCol: number; endCol: number; totalUnits: number }> {
+ 585 |   if (events.length === 0) return [];
+ 586 | 
+ 587 |   const totalMeasureUnits = events.reduce((sum, ev) => sum + (ev.sixteenthUnits ?? 4), 0);
+ 588 |   // Keep normal measures (up to 24 sixteenth units = 6 beats) together as a single exact-duration bar
+ 589 |   if (totalMeasureUnits <= 24) {
+ 590 |     return [{ events, startCol: 0, endCol: measureWidth, totalUnits: totalMeasureUnits }];
+ 591 |   }
+ 592 | 
+ 593 |   const bars: Array<{ events: PlaybackEvent[]; startCol: number; endCol: number; totalUnits: number }> = [];
+ 594 |   let current: PlaybackEvent[] = [];
+ 595 |   let currentUnits = 0;
+ 596 |   let barStartCol = 0;
+ 597 | 
+ 598 |   for (let i = 0; i < events.length; i++) {
+ 599 |     const ev = events[i];
+ 600 |     const units = ev.sixteenthUnits ?? 4;
+ 601 | 
+ 602 |     if (current.length > 0 && currentUnits + units > MAX_BAR_UNITS) {
+ 603 |       // Clear dangling hammer-on/pull-off across the bar split boundary
+ 604 |       const lastEv = current[current.length - 1];
+ 605 |       const cleanedLast: PlaybackEvent = {
+ 606 |         ...lastEv,
+ 607 |         notes: lastEv.notes.map((n) =>
+ 608 |           n.technique === 'hammer' || n.technique === 'pull' ? { ...n, technique: 'normal' } : n,
+ 609 |         ),
+ 610 |       };
+ 611 |       current[current.length - 1] = cleanedLast;
+ 612 | 
+ 613 |       bars.push({
+ 614 |         events: current,
+ 615 |         startCol: barStartCol,
+ 616 |         endCol: ev.columnIndex,
+ 617 |         totalUnits: currentUnits,
+ 618 |       });
+ 619 |       barStartCol = ev.columnIndex;
+ 620 |       current = [];
+ 621 |       currentUnits = 0;
+ 622 |     }
+ 623 | 
+ 624 |     current.push(ev);
+ 625 |     currentUnits += units;
+ 626 |   }
+ 627 | 
+ 628 |   if (current.length > 0) {
+ 629 |     bars.push({
+ 630 |       events: current,
+ 631 |       startCol: barStartCol,
+ 632 |       endCol: measureWidth,
+ 633 |       totalUnits: currentUnits,
+ 634 |     });
+ 635 |   }
+ 636 | 
+ 637 |   return bars;
+ 638 | }
+ 639 | 
+ 640 | function formatNoteToken(note: PlaybackNote): string {
+ 641 |   const fretToken = note.technique === 'dead' ? 'x' : String(note.fret);
+ 642 |   const base = `${fretToken}.${note.alphaString}`;
+ 643 |   const effects: string[] = [];
+ 644 | 
+ 645 |   if (note.technique === 'hammer' || note.technique === 'pull') effects.push('h');
+ 646 |   else if (note.technique === 'slide') effects.push('sl');
+ 647 |   else if (note.technique === 'tap') effects.push('tt');
+ 648 |   else if (note.technique === 'harmonic') effects.push('nh');
+ 649 |   else if (note.technique === 'pinch_harmonic') effects.push('ph');
+ 650 |   else if (note.technique === 'vibrato') effects.push('v');
+ 651 |   else if (note.technique === 'ghost') effects.push('g');
+ 652 |   else if (note.technique === 'bend') effects.push(`b (0 ${note.bendValue ?? 4})`);
+ 653 |   else if (note.technique === 'bend_release') effects.push(`b (0 ${note.bendValue ?? 4} 0)`);
+ 654 | 
+ 655 |   if (note.palmMute) effects.push('pm');
+ 656 |   if (note.letRing) effects.push('lr');
+ 657 | 
+ 658 |   if (effects.length === 0) return base;
+ 659 |   return `${base}{${effects.join(' ')}}`;
+ 660 | }
+ 661 | 
+ 662 | function formatEventToken(ev: PlaybackEvent): string {
+ 663 |   const durPrefix = `:${ev.durationDenom}`;
+ 664 |   const dotSuffix = ev.dotted ? '{d}' : '';
+ 665 |   if (ev.isRest) return `${durPrefix} r${dotSuffix}`;
+ 666 |   if (ev.notes.length === 1) {
+ 667 |     return `${durPrefix} ${formatNoteToken(ev.notes[0])}${dotSuffix}`;
+ 668 |   }
+ 669 |   // Chord group :dur (note.string note.string ...){d?}
+ 670 |   const inside = ev.notes
+ 671 |     .map((n) => (n.technique === 'dead' ? `x.${n.alphaString}` : `${n.fret}.${n.alphaString}`))
+ 672 |     .join(' ');
+ 673 |   return `${durPrefix} (${inside})${dotSuffix}`;
+ 674 | }
+ 675 | 
+ 676 | /**
+ 677 |  * Pure-TS compiler converting raw ASCII guitar tablature into an alphaTex
+ 678 |  * score playable by alphaTab's AlphaSynth + `sonivox.sf3` SoundFont.
+ 679 |  */
+ 680 | export function compileAsciiToAlphaTex(
+ 681 |   rawContent: string | null | undefined,
+ 682 |   options: CompileAsciiOptions = {},
+ 683 | ): CompiledAsciiPlayback {
+ 684 |   const empty: CompiledAsciiPlayback = {
+ 685 |     alphaTex: null,
+ 686 |     measures: [],
+ 687 |     barToStaffMap: [],
+ 688 |     totalBars: 0,
+ 689 |     detectedBpm: options.bpmOverride ?? 110,
+ 690 |     detectedCapo: 0,
+ 691 |     tuning: [...STANDARD_6_TUNING],
+ 692 |     estimatedDurationSec: 0,
+ 693 |   };
+ 694 | 
+ 695 |   if (!rawContent || !rawContent.trim()) return empty;
+ 696 | 
+ 697 |   const blocks = parseAsciiTab(rawContent);
+ 698 |   const staves: Array<{ staffIndex: number; staff: StaffBlock; annotations: StaffAnnotationSpans }> = [];
+ 699 |   blocks.forEach((b, idx) => {
+ 700 |     if (b.type === 'staff') {
+ 701 |       const annotations = emptyAnnotations();
+ 702 |       const prev = idx > 0 ? blocks[idx - 1] : null;
+ 703 |       if (prev && prev.type === 'text') {
+ 704 |         const prefixWidth = Math.max(...b.strings.map((s) => s.length), 1) + 1;
+ 705 |         // Inspect the last 2 text lines immediately above the staff for aligned markers
+ 706 |         for (const line of prev.lines.slice(-2)) {
+ 707 |           parseAnnotationLine(line, annotations, prefixWidth);
+ 708 |         }
+ 709 |       }
+ 710 |       staves.push({ staffIndex: idx, staff: b, annotations });
+ 711 |     }
+ 712 |   });
+ 713 | 
+ 714 |   if (staves.length === 0) return empty;
+ 715 | 
+ 716 |   const firstStringCount = staves[0].staff.strings.length;
+ 717 |   const meta = extractPlaybackMetadata(rawContent, options.tuningHint, firstStringCount);
+ 718 |   const bpm = options.bpmOverride ?? meta.bpm;
+ 719 |   const feel = options.feel ?? 'normal';
+ 720 |   const program = options.program ?? GUITAR_VOICES[0].program;
+ 721 | 
+ 722 |   const parsedMeasures: ParsedFullMeasure[] = [];
+ 723 |   for (const { staffIndex, staff, annotations } of staves) {
+ 724 |     // Only compile staves matching primary string count so alphaTex stays valid
+ 725 |     if (staff.strings.length !== firstStringCount) continue;
+ 726 | 
+ 727 |     let runningOffset = 0;
+ 728 |     for (let mIdx = 0; mIdx < staff.measures.length; mIdx++) {
+ 729 |       const { rawEvents, width } = extractRawMeasureEvents(
+ 730 |         staff,
+ 731 |         staff.measures[mIdx],
+ 732 |         annotations,
+ 733 |         runningOffset,
+ 734 |       );
+ 735 |       runningOffset += width + 1; // +1 for '|' bar separator
+ 736 |       if (rawEvents.length === 0) continue;
+ 737 |       parsedMeasures.push({
+ 738 |         staffIndex,
+ 739 |         staff,
+ 740 |         measureIndex: mIdx,
+ 741 |         width,
+ 742 |         rawEvents,
+ 743 |       });
+ 744 |     }
+ 745 |   }
+ 746 | 
+ 747 |   if (parsedMeasures.length === 0) return empty;
+ 748 | 
+ 749 |   const { colsPerBeat, medianGap } = estimateGlobalTiming(parsedMeasures);
+ 750 |   const playbackMeasures: PlaybackMeasure[] = [];
+ 751 |   const barToStaffMap: BarStaffMapping[] = [];
+ 752 |   const barStrings: string[] = [];
+ 753 |   let totalBeats = 0;
+ 754 |   let lastTsKey = '4/4';
+ 755 | 
+ 756 |   for (let pmIdx = 0; pmIdx < parsedMeasures.length; pmIdx++) {
+ 757 |     const pm = parsedMeasures[pmIdx];
+ 758 |     const nextMeasureFirstCol =
+ 759 |       pmIdx + 1 < parsedMeasures.length
+ 760 |         ? parsedMeasures[pmIdx + 1].rawEvents[0].columnIndex
+ 761 |         : null;
+ 762 |     const events = buildMeasureEvents(pm, colsPerBeat, medianGap, nextMeasureFirstCol, feel);
+ 763 |     const bars = partitionMeasureIntoBars(events, pm.width);
+ 764 | 
+ 765 |     for (const bar of bars) {
+ 766 |       const ts = exactTimeSignatureForUnits(bar.totalUnits);
+ 767 |       const tsKey = `${ts.num}/${ts.denom}`;
+ 768 |       const tsPrefix = tsKey !== lastTsKey ? `\\ts ${ts.num} ${ts.denom} ` : '';
+ 769 |       lastTsKey = tsKey;
+ 770 | 
+ 771 |       // Build exact tick-to-column anchors so the playhead locks onto each note
+ 772 |       // and never rockets across trailing blank space at the end of a sparse line.
+ 773 |       const totalUnitsSafe = Math.max(1, bar.totalUnits);
+ 774 |       const anchors: BarCursorAnchor[] = [];
+ 775 |       let cumUnits = 0;
+ 776 |       for (const ev of bar.events) {
+ 777 |         anchors.push({
+ 778 |           progress: cumUnits / totalUnitsSafe,
+ 779 |           col: ev.columnIndex,
+ 780 |         });
+ 781 |         cumUnits += ev.sixteenthUnits ?? 4;
+ 782 |       }
+ 783 |       const lastEventCol = bar.events[bar.events.length - 1]?.columnIndex ?? bar.startCol;
+ 784 |       const activeEndCol = Math.min(
+ 785 |         bar.endCol,
+ 786 |         Math.max(lastEventCol + 1, lastEventCol + Math.max(2, medianGap * 2)),
+ 787 |       );
+ 788 |       anchors.push({ progress: 1, col: activeEndCol });
+ 789 | 
+ 790 |       playbackMeasures.push({
+ 791 |         staffIndex: pm.staffIndex,
+ 792 |         measureIndex: pm.measureIndex,
+ 793 |         width: Math.max(1, bar.endCol - bar.startCol),
+ 794 |         events: bar.events,
+ 795 |       });
+ 796 |       barToStaffMap.push({
+ 797 |         staffIndex: pm.staffIndex,
+ 798 |         measureIndex: pm.measureIndex,
+ 799 |         startCol: bar.startCol,
+ 800 |         endCol: bar.endCol,
+ 801 |         anchors,
+ 802 |       });
+ 803 | 
+ 804 |       const tokens = bar.events.map(formatEventToken).join(' ');
+ 805 |       barStrings.push(`${tsPrefix}${tokens}`);
+ 806 |       totalBeats += bar.totalUnits / 4;
+ 807 |     }
+ 808 |   }
+ 809 | 
+ 810 |   if (barStrings.length === 0) return empty;
+ 811 | 
+ 812 |   const safeTitle = (options.title ?? 'VGTab ASCII Preview').replace(/["\\\r\n]/g, ' ').trim();
+ 813 |   const headerLines = [
+ 814 |     `\\title "${safeTitle}"`,
+ 815 |     `\\tempo ${Math.round(Math.min(240, Math.max(40, bpm)))}`,
+ 816 |     `\\instrument ${program}`,
+ 817 |     `\\tuning (${meta.tuning.join(' ')})`,
+ 818 |   ];
+ 819 |   if (meta.capo > 0) {
+ 820 |     headerLines.push(`\\capo ${meta.capo}`);
+ 821 |   }
+ 822 | 
+ 823 |   // Group into readable lines (trailing barline optional in alphaTex 1.6)
+ 824 |   const formattedBars = barStrings.join(' |\n');
+ 825 |   const alphaTex = `${headerLines.join('\n')}\n${formattedBars}\n`;
+ 826 | 
+ 827 |   const estimatedDurationSec = Math.round(((totalBeats / bpm) * 60) * 10) / 10;
+ 828 | 
+ 829 |   return {
+ 830 |     alphaTex,
+ 831 |     measures: playbackMeasures,
+ 832 |     barToStaffMap,
+ 833 |     totalBars: barStrings.length,
+ 834 |     detectedBpm: meta.bpm,
+ 835 |     detectedCapo: meta.capo,
+ 836 |     tuning: meta.tuning,
+ 837 |     estimatedDurationSec,
+ 838 |   };
+ 839 | }
+
+=== FILE: packages/shared/src/catalog.ts ===
+   1 | import type { TabSummary } from './types';
+   2 | 
+   3 | export interface ConsoleDefinition {
+   4 |   name: string;
+   5 |   shortLabel: string;
+   6 |   accentColor: string;
+   7 |   aliases: string[];
+   8 |   gameTabsPlatformId: number | null;
+   9 | }
+  10 | 
+  11 | export interface SeriesDefinition {
+  12 |   id: string;
+  13 |   name: string;
+  14 |   shortLabel: string;
+  15 |   searchQuery: string;
+  16 |   keywords: string[];
+  17 |   genres: string[];
+  18 |   accentColor: string;
+  19 | }
+  20 | 
+  21 | export interface GenreDefinition {
+  22 |   id: string;
+  23 |   name: string;
+  24 |   icon: string;
+  25 |   accentColor: string;
+  26 |   description: string;
+  27 |   keywords: string[];
+  28 | }
+  29 | 
+  30 | /**
+  31 |  * Full canonical console catalog so every system appears on initial launch
+  32 |  * even before songs for that platform have been cached locally.
+  33 |  */
+  34 | export const CONSOLE_CATALOG: readonly ConsoleDefinition[] = [
+  35 |   { name: 'NES', shortLabel: 'NES', accentColor: '#EF4444', aliases: ['nes', 'nintendo entertainment system', 'famicom'], gameTabsPlatformId: 7 },
+  36 |   { name: 'SNES', shortLabel: 'SNES', accentColor: '#A855F7', aliases: ['snes', 'super nintendo', 'super famicom', 'sfc'], gameTabsPlatformId: 5 },
+  37 |   { name: 'N64', shortLabel: 'N64', accentColor: '#F59E0B', aliases: ['n64', 'nintendo 64'], gameTabsPlatformId: 24 },
+  38 |   { name: 'GameCube', shortLabel: 'GC', accentColor: '#818CF8', aliases: ['gamecube', 'game cube', 'gc', 'gcn', 'ngc', 'nintendo gamecube'], gameTabsPlatformId: 12 },
+  39 |   { name: 'Wii', shortLabel: 'Wii', accentColor: '#38BDF8', aliases: ['wii', 'nintendo wii'], gameTabsPlatformId: 13 },
+  40 |   { name: 'Wii U', shortLabel: 'Wii U', accentColor: '#0EA5E9', aliases: ['wii u', 'wiiu', 'nintendo wii u'], gameTabsPlatformId: 30 },
+  41 |   { name: 'Switch', shortLabel: 'Switch', accentColor: '#F43F5E', aliases: ['switch', 'nintendo switch', 'ns'], gameTabsPlatformId: 14 },
+  42 |   { name: 'GB', shortLabel: 'GB', accentColor: '#84CC16', aliases: ['gb', 'game boy', 'gameboy'], gameTabsPlatformId: 27 },
+  43 |   { name: 'GBC', shortLabel: 'GBC', accentColor: '#22C55E', aliases: ['gbc', 'game boy color', 'gameboy color'], gameTabsPlatformId: null },
+  44 |   { name: 'GBA', shortLabel: 'GBA', accentColor: '#6366F1', aliases: ['gba', 'game boy advance', 'gameboy advance'], gameTabsPlatformId: 6 },
+  45 |   { name: 'DS', shortLabel: 'DS', accentColor: '#94A3B8', aliases: ['ds', 'nds', 'nintendo ds'], gameTabsPlatformId: 3 },
+  46 |   { name: '3DS', shortLabel: '3DS', accentColor: '#FB7185', aliases: ['3ds', 'n3ds', 'nintendo 3ds'], gameTabsPlatformId: 8 },
+  47 |   { name: 'PS1', shortLabel: 'PS1', accentColor: '#60A5FA', aliases: ['ps1', 'psx', 'playstation', 'playstation 1', 'play station'], gameTabsPlatformId: 11 },
+  48 |   { name: 'PS2', shortLabel: 'PS2', accentColor: '#3B82F6', aliases: ['ps2', 'playstation 2', 'play station 2'], gameTabsPlatformId: 4 },
+  49 |   { name: 'PS3', shortLabel: 'PS3', accentColor: '#64748B', aliases: ['ps3', 'playstation 3', 'play station 3'], gameTabsPlatformId: 15 },
+  50 |   { name: 'PS4', shortLabel: 'PS4', accentColor: '#2563EB', aliases: ['ps4', 'playstation 4', 'play station 4'], gameTabsPlatformId: 20 },
+  51 |   { name: 'PSP', shortLabel: 'PSP', accentColor: '#0284C7', aliases: ['psp', 'playstation portable'], gameTabsPlatformId: 25 },
+  52 |   { name: 'Genesis', shortLabel: 'GEN', accentColor: '#F97316', aliases: ['genesis', 'sega genesis', 'mega drive', 'sega mega drive', 'megadrive'], gameTabsPlatformId: 17 },
+  53 |   { name: 'Saturn', shortLabel: 'SAT', accentColor: '#D97706', aliases: ['saturn', 'sega saturn'], gameTabsPlatformId: 21 },
+  54 |   { name: 'Dreamcast', shortLabel: 'DC', accentColor: '#FB923C', aliases: ['dreamcast', 'sega dreamcast'], gameTabsPlatformId: 18 },
+  55 |   { name: 'Xbox', shortLabel: 'XBOX', accentColor: '#4ADE80', aliases: ['xbox', 'og xbox'], gameTabsPlatformId: 28 },
+  56 |   { name: 'Xbox 360', shortLabel: 'X360', accentColor: '#16A34A', aliases: ['xbox 360', 'x360', '360'], gameTabsPlatformId: 19 },
+  57 |   { name: 'Xbox One', shortLabel: 'XONE', accentColor: '#15803D', aliases: ['xbox one', 'xb1'], gameTabsPlatformId: 33 },
+  58 |   { name: 'PC', shortLabel: 'PC', accentColor: '#EAB308', aliases: ['pc', 'windows', 'dos', 'ms-dos', 'steam'], gameTabsPlatformId: 2 },
+  59 |   { name: 'Arcade', shortLabel: 'ARC', accentColor: '#FACC15', aliases: ['arcade', 'mame', 'neogeo', 'neo geo'], gameTabsPlatformId: 10 },
+  60 |   { name: 'Other', shortLabel: 'OTH', accentColor: '#A8A29E', aliases: ['other', 'misc', 'commodore 64', 'atari'], gameTabsPlatformId: 23 },
+  61 | ] as const;
+  62 | 
+  63 | export const SERIES_CATALOG: readonly SeriesDefinition[] = [
+  64 |   { id: 'zelda', name: 'The Legend of Zelda', shortLabel: 'Zelda', searchQuery: 'zelda', keywords: ['zelda', 'ocarina', 'majora', 'wind waker', 'twilight princess', 'link to the past', 'breath of the wild', 'skyward sword', 'hyrule'], genres: ['action-adventure', 'rpg'], accentColor: '#10B981' },
+  65 |   { id: 'final-fantasy', name: 'Final Fantasy', shortLabel: 'Final Fantasy', searchQuery: 'final fantasy', keywords: ['final fantasy', 'ff7', 'ffvi', 'ffvii', 'ffviii', 'ffix', 'ffx', 'ffiv', 'chocobo'], genres: ['rpg'], accentColor: '#60A5FA' },
+  66 |   { id: 'mario', name: 'Super Mario', shortLabel: 'Mario', searchQuery: 'mario', keywords: ['mario', 'luigi', 'yoshi', 'paper mario', 'mario kart', 'mario galaxy'], genres: ['platformer', 'racing-sports'], accentColor: '#EF4444' },
+  67 |   { id: 'chrono', name: 'Chrono Series', shortLabel: 'Chrono', searchQuery: 'chrono', keywords: ['chrono trigger', 'chrono cross', 'chrono'], genres: ['rpg'], accentColor: '#F59E0B' },
+  68 |   { id: 'pokemon', name: 'Pokémon', shortLabel: 'Pokémon', searchQuery: 'pokemon', keywords: ['pokemon', 'pokémon', 'kanto', 'johto', 'hoenn'], genres: ['rpg'], accentColor: '#FACC15' },
+  69 |   { id: 'castlevania', name: 'Castlevania', shortLabel: 'Castlevania', searchQuery: 'castlevania', keywords: ['castlevania', 'symphony of the night', 'bloody tears', 'dracula'], genres: ['horror-gothic', 'action-adventure', 'platformer'], accentColor: '#DC2626' },
+  70 |   { id: 'megaman', name: 'Mega Man', shortLabel: 'Mega Man', searchQuery: 'mega man', keywords: ['mega man', 'megaman', 'rockman', 'mega man x'], genres: ['platformer', 'action-adventure'], accentColor: '#38BDF8' },
+  71 |   { id: 'sonic', name: 'Sonic the Hedgehog', shortLabel: 'Sonic', searchQuery: 'sonic', keywords: ['sonic'], genres: ['platformer'], accentColor: '#3B82F6' },
+  72 |   { id: 'donkey-kong', name: 'Donkey Kong', shortLabel: 'Donkey Kong', searchQuery: 'donkey kong', keywords: ['donkey kong', 'dkc', 'stickerbush', 'diddy'], genres: ['platformer'], accentColor: '#D97706' },
+  73 |   { id: 'metroid', name: 'Metroid', shortLabel: 'Metroid', searchQuery: 'metroid', keywords: ['metroid', 'super metroid', 'samus', 'brinstar'], genres: ['action-adventure'], accentColor: '#EA580C' },
+  74 |   { id: 'kingdom-hearts', name: 'Kingdom Hearts', shortLabel: 'Kingdom Hearts', searchQuery: 'kingdom hearts', keywords: ['kingdom hearts', 'kh2', 'dearly beloved'], genres: ['rpg', 'action-adventure'], accentColor: '#818CF8' },
+  75 |   { id: 'fire-emblem', name: 'Fire Emblem', shortLabel: 'Fire Emblem', searchQuery: 'fire emblem', keywords: ['fire emblem', 'three houses', 'awakening'], genres: ['rpg'], accentColor: '#F97316' },
+  76 |   { id: 'persona', name: 'Persona / SMT', shortLabel: 'Persona', searchQuery: 'persona', keywords: ['persona', 'shin megami', 'smt'], genres: ['rpg'], accentColor: '#E11D48' },
+  77 |   { id: 'metal-gear', name: 'Metal Gear', shortLabel: 'Metal Gear', searchQuery: 'metal gear', keywords: ['metal gear', 'mgs'], genres: ['action-adventure'], accentColor: '#78716C' },
+  78 |   { id: 'silent-hill', name: 'Silent Hill', shortLabel: 'Silent Hill', searchQuery: 'silent hill', keywords: ['silent hill'], genres: ['horror-gothic'], accentColor: '#94A3B8' },
+  79 |   { id: 'resident-evil', name: 'Resident Evil', shortLabel: 'Resident Evil', searchQuery: 'resident evil', keywords: ['resident evil', 'biohazard'], genres: ['horror-gothic', 'action-adventure'], accentColor: '#B91C1C' },
+  80 |   { id: 'baten-kaitos', name: 'Baten Kaitos', shortLabel: 'Baten Kaitos', searchQuery: 'baten kaitos', keywords: ['baten kaitos'], genres: ['rpg'], accentColor: '#0EA5E9' },
+  81 |   { id: 'xenoblade', name: 'Xenoblade / Xeno', shortLabel: 'Xeno', searchQuery: 'xenoblade', keywords: ['xenoblade', 'xenogears', 'xenosaga'], genres: ['rpg'], accentColor: '#22C55E' },
+  82 |   { id: 'tales', name: 'Tales Series', shortLabel: 'Tales of', searchQuery: 'tales of', keywords: ['tales of symphonia', 'tales of vesperia', 'tales of the abyss', 'tales of'], genres: ['rpg'], accentColor: '#A855F7' },
+  83 |   { id: 'undertale', name: 'Undertale / Deltarune', shortLabel: 'Undertale', searchQuery: 'undertale', keywords: ['undertale', 'deltarune', 'megalovania'], genres: ['indie', 'rpg'], accentColor: '#F43F5E' },
+  84 |   { id: 'hollow-knight', name: 'Hollow Knight', shortLabel: 'Hollow Knight', searchQuery: 'hollow knight', keywords: ['hollow knight', 'silksong'], genres: ['indie', 'action-adventure', 'platformer'], accentColor: '#CBD5E1' },
+  85 |   { id: 'touhou', name: 'Touhou Project', shortLabel: 'Touhou', searchQuery: 'touhou', keywords: ['touhou'], genres: ['indie', 'arcade'], accentColor: '#FB7185' },
+  86 | ] as const;
+  87 | 
+  88 | export const GENRE_CATALOG: readonly GenreDefinition[] = [
+  89 |   {
+  90 |     id: 'rpg',
+  91 |     name: 'RPG / JRPG',
+  92 |     icon: 'sparkles-outline',
+  93 |     accentColor: '#F59E0B',
+  94 |     description: 'Epics, town themes & battle anthems',
+  95 |     keywords: ['final fantasy', 'chrono', 'pokemon', 'pokémon', 'kingdom hearts', 'persona', 'dragon quest', 'earthbound', 'mother', 'fire emblem', 'baten kaitos', 'xenoblade', 'xenogears', 'tales of', 'suikoden', 'octopath', 'nier', 'undertale', 'deltarune', 'skyrim', 'elder scrolls', 'dark souls', 'elden ring', 'golden sun', 'star ocean', 'lufia', 'breath of fire', 'mana', 'paper mario', 'mario rpg', 'witcher', 'baldur'],
+  96 |   },
+  97 |   {
+  98 |     id: 'action-adventure',
+  99 |     name: 'Action & Adventure',
+ 100 |     icon: 'compass-outline',
+ 101 |     accentColor: '#10B981',
+ 102 |     description: 'Quests, dungeons & exploration',
+ 103 |     keywords: ['zelda', 'metroid', 'metal gear', 'god of war', 'okami', 'shadow of the colossus', 'assassin', 'uncharted', 'tomb raider', 'banjo', 'spyro', 'devil may cry', 'bayonetta', 'monster hunter', 'hollow knight', 'castlevania', 'ninja gaiden', 'kid icarus', 'star fox', 'halo', 'doom', 'half-life', 'portal'],
+ 104 |   },
+ 105 |   {
+ 106 |     id: 'platformer',
+ 107 |     name: 'Platformer',
+ 108 |     icon: 'layers-outline',
+ 109 |     accentColor: '#EA580C',
+ 110 |     description: 'Bouncy retro stages & chiptune leads',
+ 111 |     keywords: ['mario', 'sonic', 'donkey kong', 'dkc', 'mega man', 'megaman', 'kirby', 'yoshi', 'rayman', 'crash bandicoot', 'shovel knight', 'celeste', 'ducktales', 'cuphead', 'warioland', 'wario', 'banjo', 'spyro', 'cave story'],
+ 112 |   },
+ 113 |   {
+ 114 |     id: 'horror-gothic',
+ 115 |     name: 'Horror & Gothic',
+ 116 |     icon: 'skull-outline',
+ 117 |     accentColor: '#DC2626',
+ 118 |     description: 'Dark acoustic, organ & tense riffs',
+ 119 |     keywords: ['castlevania', 'silent hill', 'resident evil', 'biohazard', 'bloodborne', 'alan wake', 'dead space', 'majora', 'luigi\'s mansion', 'fatal frame', 'clock tower', 'parasite eve'],
+ 120 |   },
+ 121 |   {
+ 122 |     id: 'racing-sports',
+ 123 |     name: 'Racing & Sports',
+ 124 |     icon: 'speedometer-outline',
+ 125 |     accentColor: '#3B82F6',
+ 126 |     description: 'Fast riffs, F-Zero & Mario Kart',
+ 127 |     keywords: ['mario kart', 'f-zero', 'gran turismo', 'need for speed', 'burnout', 'tony hawk', 'fifa', 'madden', 'punch-out', 'wii sports', 'wave race', 'excitebike', 'outrun', 'initial d'],
+ 128 |   },
+ 129 |   {
+ 130 |     id: 'fighting',
+ 131 |     name: 'Fighting',
+ 132 |     icon: 'flash-outline',
+ 133 |     accentColor: '#A855F7',
+ 134 |     description: 'Street Fighter, Guilty Gear & Smash',
+ 135 |     keywords: ['street fighter', 'guilty gear', 'tekken', 'mortal kombat', 'smash bros', 'super smash', 'blazblue', 'king of fighters', 'soulcalibur', 'marvel vs', 'killer instinct'],
+ 136 |   },
+ 137 |   {
+ 138 |     id: 'indie',
+ 139 |     name: 'Indie & Modern',
+ 140 |     icon: 'heart-outline',
+ 141 |     accentColor: '#F43F5E',
+ 142 |     description: 'Undertale, Hollow Knight & Celeste',
+ 143 |     keywords: ['undertale', 'deltarune', 'hollow knight', 'celeste', 'stardew', 'shovel knight', 'cuphead', 'hades', 'ori', 'cave story', 'touhou', 'bastion', 'transistor', 'omori', 'outer wilds', 'minecraft', 'terraria'],
+ 144 |   },
+ 145 |   {
+ 146 |     id: 'arcade',
+ 147 |     name: 'Classic Arcade',
+ 148 |     icon: 'game-controller-outline',
+ 149 |     accentColor: '#EAB308',
+ 150 |     description: 'Tetris, Pac-Man, contra & shoot-\'em-ups',
+ 151 |     keywords: ['tetris', 'pac-man', 'contra', 'gradius', 'galaga', 'bomberman', 'bubble bobble', 'double dragon', 'battletoads', 'streets of rage', 'metal slug', 'touhou', 'ikaruga', 'r-type'],
+ 152 |   },
+ 153 | ] as const;
+ 154 | 
+ 155 | export function getConsoleDefinition(name: string): ConsoleDefinition | undefined {
+ 156 |   const lower = name.trim().toLowerCase();
+ 157 |   return CONSOLE_CATALOG.find(
+ 158 |     (c) => c.name.toLowerCase() === lower || c.aliases.includes(lower),
+ 159 |   );
+ 160 | }
+ 161 | 
+ 162 | export function resolveConsoleAlias(query: string): string | null {
+ 163 |   const norm = query
+ 164 |     .normalize('NFD')
+ 165 |     .replace(/[\u0300-\u036f]/g, '')
+ 166 |     .toLowerCase()
+ 167 |     .replace(/[^a-z0-9 ]+/g, ' ')
+ 168 |     .replace(/\s+/g, ' ')
+ 169 |     .trim();
+ 170 |   if (!norm) return null;
+ 171 |   for (const def of CONSOLE_CATALOG) {
+ 172 |     if (def.name.toLowerCase() === norm) return def.name;
+ 173 |     if (def.aliases.includes(norm)) return def.name;
+ 174 |   }
+ 175 |   return null;
+ 176 | }
+ 177 | 
+ 178 | export function getSeriesById(id: string): SeriesDefinition | undefined {
+ 179 |   return SERIES_CATALOG.find((s) => s.id === id);
+ 180 | }
+ 181 | 
+ 182 | export function getGenreById(id: string): GenreDefinition | undefined {
+ 183 |   return GENRE_CATALOG.find((g) => g.id === id);
+ 184 | }
+ 185 | 
+ 186 | export function matchesSeries(tab: Pick<TabSummary, 'game' | 'songTitle'>, series: SeriesDefinition): boolean {
+ 187 |   const hay = `${tab.game} ${tab.songTitle}`.toLowerCase();
+ 188 |   return series.keywords.some((kw) => hay.includes(kw));
+ 189 | }
+ 190 | 
+ 191 | export function matchesGenre(tab: Pick<TabSummary, 'game' | 'songTitle'>, genre: GenreDefinition): boolean {
+ 192 |   const hay = `${tab.game} ${tab.songTitle}`.toLowerCase();
+ 193 |   return genre.keywords.some((kw) => hay.includes(kw));
+ 194 | }
+
+=== FILE: packages/shared/src/difficultyEstimator.ts ===
+   1 | import { parseAsciiTab } from './asciiParser';
+   2 | 
+   3 | /**
+   4 |  * Increment whenever scoring weights or parsing logic change so cached
+   5 |  * estimated ratings automatically recompute (community ratings are never touched).
+   6 |  */
+   7 | export const DIFFICULTY_ESTIMATOR_VERSION = 2;
+   8 | 
+   9 | export interface DifficultyEstimateDetails {
+  10 |   /** Estimated difficulty on a 1.0–5.0 scale rounded to 0.1 */
+  11 |   score: number;
+  12 |   version: number;
+  13 |   noteCount: number;
+  14 |   measureCount: number;
+  15 |   avgNotesPerMeasure: number;
+  16 |   chordRatio: number;
+  17 |   maxStretch: number;
+  18 |   largeShiftRatio: number;
+  19 |   techniqueRatio: number;
+  20 | }
+  21 | 
+  22 | // Case-insensitive technique markers (dead notes x/X tracked separately)
+  23 | const TECHNIQUE_REGEX = /[hpbrstHPBRST/\\~^<>[\]]/g;
+  24 | const DEAD_NOTE_REGEX = /[xX]/g;
+  25 | 
+  26 | interface ColumnAnalysis {
+  27 |   frettedFrets: number[];
+  28 |   hasOpen: boolean;
+  29 |   noteCount: number;
+  30 | }
+  31 | 
+  32 | /**
+  33 |  * Analyze a single measure slice across all strings, extracting note positions
+  34 |  * and technique markers while keeping multi-digit frets (e.g. "12") intact.
+  35 |  */
+  36 | function analyzeMeasure(measure: string[]): {
+  37 |   columns: ColumnAnalysis[];
+  38 |   techniqueHits: number;
+  39 |   deadHits: number;
+  40 |   width: number;
+  41 | } {
+  42 |   const numStrings = measure.length;
+  43 |   const width = Math.max(...measure.map((r) => r.length), 0);
+  44 |   if (numStrings === 0 || width === 0) {
+  45 |     return { columns: [], techniqueHits: 0, deadHits: 0, width: 0 };
+  46 |   }
+  47 | 
+  48 |   let techniqueHits = 0;
+  49 |   let deadHits = 0;
+  50 |   for (const row of measure) {
+  51 |     const matches = row.match(TECHNIQUE_REGEX);
+  52 |     if (matches) techniqueHits += matches.length;
+  53 |     const deadMatches = row.match(DEAD_NOTE_REGEX);
+  54 |     if (deadMatches) deadHits += deadMatches.length;
+  55 |   }
+  56 | 
+  57 |   const columns: ColumnAnalysis[] = [];
+  58 |   let col = 0;
+  59 |   while (col < width) {
+  60 |     const frettedFrets: number[] = [];
+  61 |     let hasOpen = false;
+  62 |     let noteCount = 0;
+  63 |     let maxTokenLen = 1;
+  64 | 
+  65 |     for (let s = 0; s < numStrings; s++) {
+  66 |       const row = measure[s];
+  67 |       const ch = row[col] ?? '-';
+  68 |       if (ch >= '0' && ch <= '9') {
+  69 |         const prev = col > 0 ? row[col - 1] ?? '-' : '-';
+  70 |         if (prev >= '0' && prev <= '9') continue;
+  71 | 
+  72 |         let end = col + 1;
+  73 |         while (end < row.length && row[end] >= '0' && row[end] <= '9') {
+  74 |           end += 1;
+  75 |         }
+  76 |         const fret = Number(row.slice(col, end));
+  77 |         if (Number.isFinite(fret) && fret <= 28) {
+  78 |           noteCount += 1;
+  79 |           if (fret === 0) hasOpen = true;
+  80 |           else frettedFrets.push(fret);
+  81 |           if (end - col > maxTokenLen) maxTokenLen = end - col;
+  82 |         }
+  83 |       }
+  84 |     }
+  85 | 
+  86 |     if (noteCount > 0) {
+  87 |       columns.push({ frettedFrets, hasOpen, noteCount });
+  88 |     }
+  89 |     col += maxTokenLen;
+  90 |   }
+  91 | 
+  92 |   return { columns, techniqueHits, deadHits, width };
+  93 | }
+  94 | 
+  95 | function clamp01(v: number): number {
+  96 |   return Math.min(1, Math.max(0, v));
+  97 | }
+  98 | 
+  99 | function percentile(sorted: number[], p: number): number {
+ 100 |   if (sorted.length === 0) return 0;
+ 101 |   const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * p));
+ 102 |   return sorted[idx];
+ 103 | }
+ 104 | 
+ 105 | /**
+ 106 |  * Pure-TS heuristic difficulty estimator for ASCII guitar/mandolin/bass tablature (1.0–5.0).
+ 107 |  * Uses parsed staves only (headers/lyrics are ignored).
+ 108 |  * Calibrated against real gametabs.net community ratings so scores span 1.0–5.0
+ 109 |  * rather than clustering tightly in 1.5–3.0.
+ 110 |  */
+ 111 | export function estimateAsciiDifficultyDetails(
+ 112 |   rawContent: string | null | undefined,
+ 113 | ): DifficultyEstimateDetails | null {
+ 114 |   if (!rawContent || !rawContent.trim()) return null;
+ 115 | 
+ 116 |   const blocks = parseAsciiTab(rawContent);
+ 117 |   const staves = blocks.filter((b) => b.type === 'staff');
+ 118 |   if (staves.length === 0) return null;
+ 119 | 
+ 120 |   let activeMeasureCount = 0;
+ 121 |   let totalNoteColumns = 0;
+ 122 |   let totalNotes = 0;
+ 123 |   let chordColumns = 0;
+ 124 |   let richChordColumns = 0;
+ 125 |   let maxStretch = 0;
+ 126 |   const stretchSamples: number[] = [];
+ 127 |   const activeNotesPerMeasure: number[] = [];
+ 128 |   let shiftCount = 0;
+ 129 |   let largeShifts = 0;
+ 130 |   let totalTechniques = 0;
+ 131 |   let totalDeadNotes = 0;
+ 132 |   let totalActiveWidth = 0;
+ 133 |   let prevAvgFret: number | null = null;
+ 134 |   let highFretNotes = 0;
+ 135 | 
+ 136 |   for (const staff of staves) {
+ 137 |     for (const measure of staff.measures) {
+ 138 |       const analyzed = analyzeMeasure(measure);
+ 139 |       const measureNotes = analyzed.columns.reduce((acc, c) => acc + c.noteCount, 0);
+ 140 |       if (measureNotes === 0) continue;
+ 141 | 
+ 142 |       activeMeasureCount += 1;
+ 143 |       activeNotesPerMeasure.push(measureNotes);
+ 144 |       totalActiveWidth += analyzed.width;
+ 145 |       totalTechniques += analyzed.techniqueHits;
+ 146 |       totalDeadNotes += analyzed.deadHits;
+ 147 | 
+ 148 |       for (const col of analyzed.columns) {
+ 149 |         totalNoteColumns += 1;
+ 150 |         totalNotes += col.noteCount;
+ 151 |         if (col.noteCount >= 2) chordColumns += 1;
+ 152 |         if (col.noteCount >= 3) richChordColumns += 1;
+ 153 | 
+ 154 |         if (col.frettedFrets.length > 0) {
+ 155 |           const minF = Math.min(...col.frettedFrets);
+ 156 |           const maxF = Math.max(...col.frettedFrets);
+ 157 |           if (maxF >= 10) highFretNotes += 1;
+ 158 | 
+ 159 |           if (col.frettedFrets.length >= 2) {
+ 160 |             const span = maxF - minF;
+ 161 |             stretchSamples.push(span);
+ 162 |             if (span > maxStretch) maxStretch = span;
+ 163 |           }
+ 164 | 
+ 165 |           const avgF =
+ 166 |             col.frettedFrets.reduce((a, b) => a + b, 0) / col.frettedFrets.length;
+ 167 |           if (prevAvgFret !== null) {
+ 168 |             const jump = Math.abs(avgF - prevAvgFret);
+ 169 |             shiftCount += 1;
+ 170 |             if (jump >= 4) largeShifts += 1;
+ 171 |           }
+ 172 |           prevAvgFret = avgF;
+ 173 |         }
+ 174 |       }
+ 175 |     }
+ 176 |   }
+ 177 | 
+ 178 |   if (totalNotes < 6 || activeMeasureCount === 0) return null;
+ 179 | 
+ 180 |   activeNotesPerMeasure.sort((a, b) => a - b);
+ 181 |   stretchSamples.sort((a, b) => a - b);
+ 182 | 
+ 183 |   const avgNotesPerMeasure = totalNotes / activeMeasureCount;
+ 184 |   const p90NotesPerMeasure = percentile(activeNotesPerMeasure, 0.9);
+ 185 |   const chordRatio = chordColumns / Math.max(1, totalNoteColumns);
+ 186 |   const richChordRatio = richChordColumns / Math.max(1, totalNoteColumns);
+ 187 |   const largeShiftRatio = shiftCount > 0 ? largeShifts / shiftCount : 0;
+ 188 |   const techniqueRatio = totalTechniques / Math.max(1, totalNotes);
+ 189 |   const deadRatio = totalDeadNotes / Math.max(1, totalNotes);
+ 190 |   const highFretRatio = highFretNotes / Math.max(1, totalNoteColumns);
+ 191 |   const avgDensityPerChar = totalNotes / Math.max(1, totalActiveWidth);
+ 192 |   const p90Stretch = percentile(stretchSamples, 0.9);
+ 193 | 
+ 194 |   // Measure active musical demand (avoiding sparse bar-padding dilution)
+ 195 |   const densityScore = clamp01(
+ 196 |     Math.max(
+ 197 |       (avgNotesPerMeasure - 2) / 9,
+ 198 |       (p90NotesPerMeasure - 3.5) / 13,
+ 199 |     ),
+ 200 |   );
+ 201 |   const charDensityScore = clamp01((avgDensityPerChar - 0.08) / 0.34);
+ 202 |   const polyphonyScore = clamp01(chordRatio * 1.25 + richChordRatio * 0.7);
+ 203 |   const stretchScore = clamp01(Math.max(p90Stretch / 4.5, maxStretch / 6));
+ 204 |   const shiftScore = clamp01(largeShiftRatio * 2.4);
+ 205 |   const techScore = clamp01(techniqueRatio * 2.2 + deadRatio * 0.35);
+ 206 |   const upperNeckScore = clamp01(highFretRatio * 2.0);
+ 207 | 
+ 208 |   // Distinct difficulty archetypes:
+ 209 |   //  1) Fingerstyle / chord-melody complexity (polyphony + wide stretches)
+ 210 |   //  2) Technical lead / shred complexity (speed + techniques + upper neck + shifts)
+ 211 |   const fingerstylePeak =
+ 212 |     polyphonyScore * 0.55 + stretchScore * 0.35 + densityScore * 0.1;
+ 213 |   const leadPeak =
+ 214 |     techScore * 0.4 + upperNeckScore * 0.25 + shiftScore * 0.25 + densityScore * 0.1;
+ 215 |   const peakStyleScore = Math.max(fingerstylePeak, leadPeak);
+ 216 | 
+ 217 |   const composite =
+ 218 |     densityScore * 0.18 +
+ 219 |     charDensityScore * 0.1 +
+ 220 |     peakStyleScore * 0.46 +
+ 221 |     polyphonyScore * 0.08 +
+ 222 |     stretchScore * 0.08 +
+ 223 |     shiftScore * 0.05 +
+ 224 |     techScore * 0.05;
+ 225 | 
+ 226 |   // Slightly convex curve (power 0.88) spreads intermediate/advanced tabs cleanly into 2.5–4.9
+ 227 |   const curved = Math.pow(clamp01(composite), 0.88);
+ 228 |   const rawScore = 1.0 + curved * 4.0;
+ 229 |   const score = Math.round(Math.min(5.0, Math.max(1.0, rawScore)) * 10) / 10;
+ 230 | 
+ 231 |   return {
+ 232 |     score,
+ 233 |     version: DIFFICULTY_ESTIMATOR_VERSION,
+ 234 |     noteCount: totalNotes,
+ 235 |     measureCount: activeMeasureCount,
+ 236 |     avgNotesPerMeasure: Math.round(avgNotesPerMeasure * 10) / 10,
+ 237 |     chordRatio: Math.round(chordRatio * 100) / 100,
+ 238 |     maxStretch,
+ 239 |     largeShiftRatio: Math.round(largeShiftRatio * 100) / 100,
+ 240 |     techniqueRatio: Math.round(techniqueRatio * 100) / 100,
+ 241 |   };
+ 242 | }
+ 243 | 
+ 244 | /**
+ 245 |  * Convenience helper returning just the 1.0–5.0 estimated score (or null).
+ 246 |  */
+ 247 | export function estimateAsciiDifficulty(
+ 248 |   rawContent: string | null | undefined,
+ 249 | ): number | null {
+ 250 |   return estimateAsciiDifficultyDetails(rawContent)?.score ?? null;
+ 251 | }
+
+=== FILE: packages/shared/src/index.ts ===
+   1 | export * from './types';
+   2 | export * from './catalog';
+   3 | export * from './ratings';
+   4 | export * from './search';
+   5 | export * from './difficultyEstimator';
+   6 | export * from './asciiParser';
+   7 | export * from './asciiPlayback';
+
+=== FILE: packages/shared/src/ratings.ts ===
+   1 | import type { DifficultyTier, TabSortOption, TabSummary } from './types';
+   2 | 
+   3 | function clampRating(value: number): number {
+   4 |   const clamped = Math.min(5, Math.max(1, value));
+   5 |   return Math.round(clamped * 10) / 10;
+   6 | }
+   7 | 
+   8 | /**
+   9 |  * Normalize difficulty values from heterogeneous VGM tab sources into a
+  10 |  * consistent 1.0–5.0 scale (or `null` when absent/unparseable).
+  11 |  *
+  12 |  * Accepts:
+  13 |  *  - Numbers in 1..5 (e.g. `3.0`, `4.5`)
+  14 |  *  - Fractions (e.g. `"3/5"`, `"7/10"`)
+  15 |  *  - Descriptive labels (e.g. `"Easy"`, `"Intermediate"`, `"Advanced"`, `"Expert"`)
+  16 |  */
+  17 | export function normalizeDifficulty(
+  18 |   raw: string | number | null | undefined,
+  19 | ): number | null {
+  20 |   if (raw === null || raw === undefined) return null;
+  21 |   if (typeof raw === 'number') {
+  22 |     return Number.isFinite(raw) && raw > 0 ? clampRating(raw) : null;
+  23 |   }
+  24 | 
+  25 |   const trimmed = raw.trim().toLowerCase();
+  26 |   if (!trimmed || trimmed === 'n/a' || trimmed === 'unknown' || trimmed === 'unrated') {
+  27 |     return null;
+  28 |   }
+  29 | 
+  30 |   // Handle fraction like "3/5", "3.5 / 5", or "7/10"
+  31 |   const fracMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+  32 |   if (fracMatch) {
+  33 |     const num = Number(fracMatch[1]);
+  34 |     const denom = Number(fracMatch[2]);
+  35 |     if (Number.isFinite(num) && Number.isFinite(denom) && denom > 0 && num > 0) {
+  36 |       const scaled = denom === 5 ? num : (num / denom) * 5;
+  37 |       return clampRating(scaled);
+  38 |     }
+  39 |   }
+  40 | 
+  41 |   // Plain numeric string
+  42 |   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+  43 |     const num = Number(trimmed);
+  44 |     return Number.isFinite(num) && num > 0 ? clampRating(num) : null;
+  45 |   }
+  46 | 
+  47 |   // Compound/descriptive text labels
+  48 |   if (/very\s+easy|novice|super\s+easy/.test(trimmed)) return 1.0;
+  49 |   if (/beginner/.test(trimmed)) return 1.5;
+  50 |   if (/easy\s*[-/to]+\s*(?:int|med)/.test(trimmed)) return 2.5;
+  51 |   if (/easy/.test(trimmed)) return 2.0;
+  52 |   if (/(?:int|med)\w*\s*[-/to]+\s*(?:adv|hard)/.test(trimmed)) return 3.5;
+  53 |   if (/intermediate|medium|moderate|average/.test(trimmed)) return 3.0;
+  54 |   if (/very\s+hard|expert|master|insane|extreme/.test(trimmed)) return 5.0;
+  55 |   if (/hard|advanced|difficult|challenging/.test(trimmed)) return 4.0;
+  56 | 
+  57 |   // Star symbols e.g. "★★★☆☆"
+  58 |   const filledStars = (trimmed.match(/★/g) ?? []).length;
+  59 |   if (filledStars >= 1 && filledStars <= 5) {
+  60 |     return clampRating(filledStars);
+  61 |   }
+  62 | 
+  63 |   return null;
+  64 | }
+  65 | 
+  66 | /**
+  67 |  * Normalize quality ratings (e.g. 1.0–5.0 floats or fractions) into a
+  68 |  * consistent 1.0–5.0 scale rounded to one decimal place.
+  69 |  */
+  70 | export function normalizeQualityRating(
+  71 |   raw: string | number | null | undefined,
+  72 | ): number | null {
+  73 |   if (raw === null || raw === undefined) return null;
+  74 |   if (typeof raw === 'number') {
+  75 |     return Number.isFinite(raw) && raw > 0 ? clampRating(raw) : null;
+  76 |   }
+  77 | 
+  78 |   const trimmed = raw.trim();
+  79 |   if (!trimmed) return null;
+  80 | 
+  81 |   const fracMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+  82 |   if (fracMatch) {
+  83 |     const num = Number(fracMatch[1]);
+  84 |     const denom = Number(fracMatch[2]);
+  85 |     if (Number.isFinite(num) && Number.isFinite(denom) && denom > 0 && num > 0) {
+  86 |       return clampRating(denom === 5 ? num : (num / denom) * 5);
+  87 |     }
+  88 |   }
+  89 | 
+  90 |   const numMatch = trimmed.match(/(\d+(?:\.\d+)?)/);
+  91 |   if (numMatch) {
+  92 |     const num = Number(numMatch[1]);
+  93 |     return Number.isFinite(num) && num > 0 ? clampRating(num) : null;
+  94 |   }
+  95 | 
+  96 |   return null;
+  97 | }
+  98 | 
+  99 | export function getDifficultyTier(
+ 100 |   difficulty: number | null | undefined,
+ 101 | ): Exclude<DifficultyTier, 'All'> | null {
+ 102 |   if (difficulty === null || difficulty === undefined || !Number.isFinite(difficulty)) {
+ 103 |     return null;
+ 104 |   }
+ 105 |   if (difficulty < 2.5) return 'Beginner';
+ 106 |   if (difficulty < 3.75) return 'Intermediate';
+ 107 |   return 'Advanced';
+ 108 | }
+ 109 | 
+ 110 | export function getDifficultyLabel(difficulty: number | null | undefined): string {
+ 111 |   const tier = getDifficultyTier(difficulty);
+ 112 |   if (!tier || difficulty === null || difficulty === undefined) return 'Unrated';
+ 113 |   if (difficulty <= 1.25) return 'Very Easy';
+ 114 |   if (difficulty < 2.25) return 'Easy';
+ 115 |   if (difficulty < 3.25) return 'Intermediate';
+ 116 |   if (difficulty < 4.25) return 'Advanced';
+ 117 |   return 'Expert';
+ 118 | }
+ 119 | 
+ 120 | export function getDifficultyRangeForTier(tier: DifficultyTier): {
+ 121 |   min?: number;
+ 122 |   max?: number;
+ 123 | } {
+ 124 |   if (tier === 'Beginner') return { max: 2.49 };
+ 125 |   if (tier === 'Intermediate') return { min: 2.5, max: 3.74 };
+ 126 |   if (tier === 'Advanced') return { min: 3.75 };
+ 127 |   return {};
+ 128 | }
+ 129 | 
+ 130 | /**
+ 131 |  * Sort tabs by difficulty or quality rating.
+ 132 |  * Unrated (`null`) items are always placed at the end regardless of sort direction.
+ 133 |  */
+ 134 | export function sortTabs<T extends Pick<TabSummary, 'difficulty' | 'qualityRating'>>(
+ 135 |   tabs: T[],
+ 136 |   sort: TabSortOption,
+ 137 | ): T[] {
+ 138 |   if (sort === 'default') return tabs;
+ 139 | 
+ 140 |   const copy = [...tabs];
+ 141 |   copy.sort((a, b) => {
+ 142 |     if (sort === 'difficulty_asc' || sort === 'difficulty_desc') {
+ 143 |       const aNull = a.difficulty === null || a.difficulty === undefined;
+ 144 |       const bNull = b.difficulty === null || b.difficulty === undefined;
+ 145 |       if (aNull && bNull) return 0;
+ 146 |       if (aNull) return 1;
+ 147 |       if (bNull) return -1;
+ 148 |       return sort === 'difficulty_asc'
+ 149 |         ? a.difficulty! - b.difficulty!
+ 150 |         : b.difficulty! - a.difficulty!;
+ 151 |     }
+ 152 | 
+ 153 |     if (sort === 'quality_desc') {
+ 154 |       const aNull = a.qualityRating === null || a.qualityRating === undefined;
+ 155 |       const bNull = b.qualityRating === null || b.qualityRating === undefined;
+ 156 |       if (aNull && bNull) return 0;
+ 157 |       if (aNull) return 1;
+ 158 |       if (bNull) return -1;
+ 159 |       return b.qualityRating! - a.qualityRating!;
+ 160 |     }
+ 161 | 
+ 162 |     return 0;
+ 163 |   });
+ 164 | 
+ 165 |   return copy;
+ 166 | }
+
+=== FILE: packages/shared/src/search.ts ===
+   1 | import { CONSOLE_CATALOG } from './catalog';
+   2 | import type { TabSummary } from './types';
+   3 | 
+   4 | /**
+   5 |  * Normalize text for lenient matching:
+   6 |  * - Lowercase
+   7 |  * - Strip diacritics/accents ("Pokémon" -> "pokemon")
+   8 |  * - Strip apostrophes/smart quotes ("Majora's" -> "majoras", "Diddy’s" -> "diddys")
+   9 |  * - Replace remaining punctuation with single spaces
+  10 |  */
+  11 | export function normalizeSearchText(input: string): string {
+  12 |   return input
+  13 |     .normalize('NFD')
+  14 |     .replace(/[\u0300-\u036f]/g, '')
+  15 |     .toLowerCase()
+  16 |     .replace(/['’‘`´]/g, '')
+  17 |     .replace(/[^a-z0-9]+/g, ' ')
+  18 |     .trim();
+  19 | }
+  20 | 
+  21 | /**
+  22 |  * Fast Damerau-Levenshtein distance (supports insertions, deletions,
+  23 |  * substitutions, and adjacent transpositions like "zleda" -> "zelda")
+  24 |  * with early exit once every cell in a row exceeds `maxDist`.
+  25 |  */
+  26 | export function damerauLevenshtein(a: string, b: string, maxDist = 2): number {
+  27 |   if (a === b) return 0;
+  28 |   const la = a.length;
+  29 |   const lb = b.length;
+  30 |   if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  31 |   if (la === 0) return lb;
+  32 |   if (lb === 0) return la;
+  33 | 
+  34 |   let prevPrev = new Array<number>(lb + 1).fill(0);
+  35 |   let prev = new Array<number>(lb + 1);
+  36 |   let curr = new Array<number>(lb + 1);
+  37 | 
+  38 |   for (let j = 0; j <= lb; j++) prev[j] = j;
+  39 | 
+  40 |   for (let i = 1; i <= la; i++) {
+  41 |     curr[0] = i;
+  42 |     let rowMin = curr[0];
+  43 | 
+  44 |     for (let j = 1; j <= lb; j++) {
+  45 |       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+  46 |       let val = Math.min(
+  47 |         prev[j] + 1,      // deletion
+  48 |         curr[j - 1] + 1,  // insertion
+  49 |         prev[j - 1] + cost, // substitution
+  50 |       );
+  51 | 
+  52 |       if (
+  53 |         i > 1 &&
+  54 |         j > 1 &&
+  55 |         a[i - 1] === b[j - 2] &&
+  56 |         a[i - 2] === b[j - 1]
+  57 |       ) {
+  58 |         val = Math.min(val, prevPrev[j - 2] + 1); // transposition
+  59 |       }
+  60 | 
+  61 |       curr[j] = val;
+  62 |       if (val < rowMin) rowMin = val;
+  63 |     }
+  64 | 
+  65 |     if (rowMin > maxDist) return maxDist + 1;
+  66 | 
+  67 |     const tmp = prevPrev;
+  68 |     prevPrev = prev;
+  69 |     prev = curr;
+  70 |     curr = tmp;
+  71 |   }
+  72 | 
+  73 |   return prev[lb];
+  74 | }
+  75 | 
+  76 | function getAllowedTypos(tokenLength: number): number {
+  77 |   if (tokenLength <= 2) return 0;
+  78 |   if (tokenLength <= 7) return 1;
+  79 |   return 2;
+  80 | }
+  81 | 
+  82 | function scoreTokenAgainstField(
+  83 |   qToken: string,
+  84 |   fieldNormalized: string,
+  85 |   fieldTokens: string[],
+  86 |   weight: number,
+  87 | ): number {
+  88 |   if (!fieldNormalized) return 0;
+  89 | 
+  90 |   // Exact word match
+  91 |   for (const ft of fieldTokens) {
+  92 |     if (ft === qToken) return 20 * weight;
+  93 |   }
+  94 | 
+  95 |   // Prefix match (great for partial typing like "gerud" or "ocar")
+  96 |   for (const ft of fieldTokens) {
+  97 |     if (ft.startsWith(qToken)) return 14 * weight;
+  98 |   }
+  99 | 
+ 100 |   // Substring match inside normalized field (handles merged words like "supermario")
+ 101 |   if (qToken.length >= 3 && fieldNormalized.includes(qToken)) {
+ 102 |     return 10 * weight;
+ 103 |   }
+ 104 | 
+ 105 |   // Fuzzy Damerau-Levenshtein match against individual words
+ 106 |   const maxDist = getAllowedTypos(qToken.length);
+ 107 |   if (maxDist > 0) {
+ 108 |     let bestDist = maxDist + 1;
+ 109 |     for (const ft of fieldTokens) {
+ 110 |       if (ft.length < 2) continue;
+ 111 |       // Allow fuzzy matching against full token OR matching-length prefix (e.g. "majro" -> "majoras")
+ 112 |       const dist = damerauLevenshtein(qToken, ft, maxDist);
+ 113 |       if (dist < bestDist) bestDist = dist;
+ 114 |       if (ft.length > qToken.length + maxDist && qToken.length >= 4) {
+ 115 |         const prefixDist = damerauLevenshtein(
+ 116 |           qToken,
+ 117 |           ft.slice(0, qToken.length),
+ 118 |           maxDist,
+ 119 |         );
+ 120 |         if (prefixDist < bestDist) bestDist = prefixDist;
+ 121 |       }
+ 122 |       if (bestDist === 1) break;
+ 123 |     }
+ 124 | 
+ 125 |     if (bestDist <= maxDist) {
+ 126 |       return Math.max(2, (11 - bestDist * 4) * weight);
+ 127 |     }
+ 128 |   }
+ 129 | 
+ 130 |   return 0;
+ 131 | }
+ 132 | 
+ 133 | export type SearchableTabFields = Pick<
+ 134 |   TabSummary,
+ 135 |   'songTitle' | 'game' | 'author' | 'console'
+ 136 | >;
+ 137 | 
+ 138 | /**
+ 139 |  * Score how well a tab matches a user query (0 = no match, higher = stronger).
+ 140 |  * Tolerates missing apostrophes ("majoras mask" -> "Majora's Mask"),
+ 141 |  * accents ("pokemon" -> "Pokémon"), punctuation, reordered words, and typos.
+ 142 |  */
+ 143 | export function scoreSearchMatch(query: string, tab: SearchableTabFields): number {
+ 144 |   const normQuery = normalizeSearchText(query);
+ 145 |   if (!normQuery) return 1;
+ 146 | 
+ 147 |   const queryTokens = normQuery.split(' ').filter(Boolean);
+ 148 |   if (queryTokens.length === 0) return 1;
+ 149 | 
+ 150 |   const titleNorm = normalizeSearchText(tab.songTitle);
+ 151 |   const gameNorm = normalizeSearchText(tab.game);
+ 152 |   const authorNorm = normalizeSearchText(tab.author);
+ 153 |   const consoleNorm = normalizeSearchText(tab.console);
+ 154 | 
+ 155 |   const combinedNorm = `${titleNorm} ${gameNorm} ${authorNorm} ${consoleNorm}`;
+ 156 |   const compactQuery = normQuery.replace(/\s+/g, '');
+ 157 |   const compactCombined = combinedNorm.replace(/\s+/g, '');
+ 158 | 
+ 159 |   const titleTokens = titleNorm ? titleNorm.split(' ') : [];
+ 160 |   const gameTokens = gameNorm ? gameNorm.split(' ') : [];
+ 161 |   const authorTokens = authorNorm ? authorNorm.split(' ') : [];
+ 162 |   const consoleTokens = consoleNorm ? consoleNorm.split(' ') : [];
+ 163 |   const consoleDef = CONSOLE_CATALOG.find(
+ 164 |     (c) => c.name.toLowerCase() === tab.console.toLowerCase(),
+ 165 |   );
+ 166 |   const consoleAliasNorm = consoleDef ? normalizeSearchText(consoleDef.aliases.join(' ')) : '';
+ 167 |   const consoleAliasTokens = consoleAliasNorm ? consoleAliasNorm.split(' ') : [];
+ 168 | 
+ 169 |   let totalScore = 0;
+ 170 | 
+ 171 |   // Big boost for exact normalized phrase match
+ 172 |   if (titleNorm.includes(normQuery)) totalScore += 80;
+ 173 |   else if (gameNorm.includes(normQuery)) totalScore += 60;
+ 174 |   else if (consoleAliasNorm && consoleAliasNorm.includes(normQuery)) totalScore += 45;
+ 175 |   else if (combinedNorm.includes(normQuery)) totalScore += 40;
+ 176 |   else if (compactQuery.length >= 5 && compactCombined.includes(compactQuery)) {
+ 177 |     totalScore += 35;
+ 178 |   }
+ 179 | 
+ 180 |   // Every query token must match at least one field (exact, prefix, or fuzzy)
+ 181 |   let matchedAll = true;
+ 182 |   for (const qt of queryTokens) {
+ 183 |     const titleScore = scoreTokenAgainstField(qt, titleNorm, titleTokens, 1.5);
+ 184 |     const gameScore = scoreTokenAgainstField(qt, gameNorm, gameTokens, 1.2);
+ 185 |     const authorScore = scoreTokenAgainstField(qt, authorNorm, authorTokens, 0.7);
+ 186 |     const consoleScore = Math.max(
+ 187 |       scoreTokenAgainstField(qt, consoleNorm, consoleTokens, 0.8),
+ 188 |       consoleAliasNorm ? scoreTokenAgainstField(qt, consoleAliasNorm, consoleAliasTokens, 0.85) : 0,
+ 189 |     );
+ 190 | 
+ 191 |     const best = Math.max(titleScore, gameScore, authorScore, consoleScore);
+ 192 |     if (best === 0) {
+ 193 |       matchedAll = false;
+ 194 |       break;
+ 195 |     }
+ 196 |     totalScore += best;
+ 197 |   }
+ 198 | 
+ 199 |   if (matchedAll) {
+ 200 |     return totalScore;
+ 201 |   }
+ 202 | 
+ 203 |   // Fallback for merged single-word query like "supermario" or "zeldaoot"
+ 204 |   if (
+ 205 |     queryTokens.length === 1 &&
+ 206 |     compactQuery.length >= 5 &&
+ 207 |     compactCombined.includes(compactQuery)
+ 208 |   ) {
+ 209 |     return 30;
+ 210 |   }
+ 211 | 
+ 212 |   return 0;
+ 213 | }
+ 214 | 
+ 215 | /**
+ 216 |  * Filter and rank fuzzy game candidates (e.g. returned from gametabs.net /api/games/?search=)
+ 217 |  * strictly so genuine typos like "baiten katos" -> "Baten Kaitos" pass while
+ 218 |  * unrelated noise like "Bartender" or "Kill Me Baby" are rejected.
+ 219 |  */
+ 220 | export function filterFuzzyGameMatches<T extends { name: string; slug: string }>(
+ 221 |   query: string,
+ 222 |   candidates: T[],
+ 223 |   limit = 2,
+ 224 | ): T[] {
+ 225 |   const normQuery = normalizeSearchText(query);
+ 226 |   const queryTokens = normQuery.split(' ').filter(Boolean);
+ 227 |   if (queryTokens.length === 0) return [];
+ 228 | 
+ 229 |   const scored: Array<{ item: T; score: number }> = [];
+ 230 |   for (const item of candidates) {
+ 231 |     const nameNorm = normalizeSearchText(item.name);
+ 232 |     const nameTokens = nameNorm ? nameNorm.split(' ') : [];
+ 233 |     if (nameTokens.length === 0) continue;
+ 234 | 
+ 235 |     let score = 0;
+ 236 |     let allMatched = true;
+ 237 |     for (const qt of queryTokens) {
+ 238 |       const s = scoreTokenAgainstField(qt, nameNorm, nameTokens, 1);
+ 239 |       if (s === 0) {
+ 240 |         allMatched = false;
+ 241 |         break;
+ 242 |       }
+ 243 |       score += s;
+ 244 |     }
+ 245 | 
+ 246 |     if (!allMatched) continue;
+ 247 |     if (nameNorm === normQuery) score += 100;
+ 248 |     else if (nameNorm.includes(normQuery)) score += 40;
+ 249 |     else {
+ 250 |       // Bonus for tight overall edit distance
+ 251 |       const wholeDist = damerauLevenshtein(
+ 252 |         normQuery.replace(/\s+/g, ''),
+ 253 |         nameNorm.replace(/\s+/g, ''),
+ 254 |         Math.max(2, queryTokens.length * 2),
+ 255 |       );
+ 256 |       if (wholeDist <= queryTokens.length * 2) {
+ 257 |         score += Math.max(0, 30 - wholeDist * 6);
+ 258 |       }
+ 259 |     }
+ 260 | 
+ 261 |     // Require strong confidence so random partial hits don't waste requests
+ 262 |     if (score >= queryTokens.length * 7) {
+ 263 |       scored.push({ item, score });
+ 264 |     }
+ 265 |   }
+ 266 | 
+ 267 |   scored.sort((a, b) => b.score - a.score);
+ 268 |   return scored.slice(0, limit).map((x) => x.item);
+ 269 | }
+
+=== FILE: packages/shared/src/types.ts ===
+   1 | export type TabFormat = 'ascii' | 'gp3' | 'gp4' | 'gp5' | 'gpx' | 'gp';
+   2 | 
+   3 | export type TabSortOption =
+   4 |   | 'default'
+   5 |   | 'difficulty_asc'
+   6 |   | 'difficulty_desc'
+   7 |   | 'quality_desc';
+   8 | 
+   9 | export type DifficultyTier = 'All' | 'Beginner' | 'Intermediate' | 'Advanced';
+  10 | 
+  11 | export interface UnifiedTab {
+  12 |   id: string;
+  13 |   source: string;
+  14 |   sourceUrl: string;
+  15 |   game: string;
+  16 |   console: string;
+  17 |   songTitle: string;
+  18 |   author: string;
+  19 |   tuning: string;
+  20 |   format: TabFormat;
+  21 |   /** Normalized 1.0–5.0 difficulty rating (null when source has no rating) */
+  22 |   difficulty: number | null;
+  23 |   /** True when `difficulty` was algorithmically estimated from tab content rather than community-rated */
+  24 |   difficultyEstimated?: boolean;
+  25 |   /** Version of `difficultyEstimator` used to compute an estimated rating */
+  26 |   estimatorVersion?: number;
+  27 |   /** Normalized 1.0–5.0 quality rating (null when source has no rating) */
+  28 |   qualityRating: number | null;
+  29 |   rawContent: string | null;
+  30 |   fileUrl: string | null;
+  31 | }
+  32 | 
+  33 | export interface TabSummary extends Omit<UnifiedTab, 'rawContent'> {
+  34 |   hasContent: boolean;
+  35 |   cachedAt?: string;
+  36 | }
+  37 | 
+  38 | export interface GameSummary {
+  39 |   slug: string;
+  40 |   name: string;
+  41 |   console: string;
+  42 |   source: string;
+  43 |   tabCount?: number;
+  44 | }
+  45 | 
+  46 | export interface ConsoleSummary {
+  47 |   name: string;
+  48 |   count: number;
+  49 | }
+  50 | 
+  51 | export interface TabsSearchResponse {
+  52 |   tabs: TabSummary[];
+  53 |   total: number;
+  54 |   hasMore?: boolean;
+  55 |   warnings: string[];
+  56 |   sources: string[];
+  57 | }
+  58 | 
+  59 | export interface SourceSyncState {
+  60 |   source: string;
+  61 |   count: number;
+  62 |   lastSyncedAt: string | null;
+  63 |   pagesDone: number;
+  64 |   pagesTarget: number;
+  65 | }
+  66 | 
+  67 | export interface SyncStatusResponse {
+  68 |   state: 'idle' | 'syncing' | 'error';
+  69 |   mode: 'initial' | 'incremental' | null;
+  70 |   totalIndexed: number;
+  71 |   currentSource: string | null;
+  72 |   message: string | null;
+  73 |   sources: SourceSyncState[];
+  74 | }
+  75 | 
+  76 | export interface GamesListResponse {
+  77 |   games: GameSummary[];
+  78 |   warnings: string[];
+  79 | }
+  80 | 
+  81 | export interface TextBlock {
+  82 |   type: 'text';
+  83 |   lines: string[];
+  84 | }
+  85 | 
+  86 | export interface StaffBlock {
+  87 |   type: 'staff';
+  88 |   /** String labels in order (typically ['e', 'B', 'G', 'D', 'A', 'E']) */
+  89 |   strings: string[];
+  90 |   /** measures[measureIndex][stringIndex] = exact aligned slice without prefix or outer barlines */
+  91 |   measures: string[][];
+  92 | }
+  93 | 
+  94 | export type TabBlock = TextBlock | StaffBlock;
+  95 | 
+  96 | export const GUITAR_PRO_FORMATS: readonly TabFormat[] = ['gp3', 'gp4', 'gp5', 'gpx', 'gp'];
+  97 | 
+  98 | export function isGuitarProFormat(format: TabFormat): boolean {
+  99 |   return GUITAR_PRO_FORMATS.includes(format);
+ 100 | }
+ 101 | 
+ 102 | /**
+ 103 |  * Normalize various console names into concise, consistent labels.
+ 104 |  */
+ 105 | export function normalizeConsole(raw: string | null | undefined): string {
+ 106 |   if (!raw) return 'Other';
+ 107 |   const cleaned = raw.split(',')[0].trim();
+ 108 |   const lower = cleaned.toLowerCase();
+ 109 | 
+ 110 |   if (lower === 'nintendo entertainment system' || lower === 'nes' || lower === 'famicom') return 'NES';
+ 111 |   if (lower === 'super nintendo entertainment system' || lower === 'super nintendo' || lower === 'snes' || lower === 'super famicom') return 'SNES';
+ 112 |   if (lower === 'nintendo 64' || lower === 'n64') return 'N64';
+ 113 |   if (lower === 'game boy' || lower === 'gb') return 'GB';
+ 114 |   if (lower === 'game boy color' || lower === 'gbc') return 'GBC';
+ 115 |   if (lower === 'game boy advance' || lower === 'gba') return 'GBA';
+ 116 |   if (lower === 'nintendo ds' || lower === 'nds' || lower === 'ds') return 'DS';
+ 117 |   if (lower === 'nintendo 3ds' || lower === '3ds') return '3DS';
+ 118 |   if (lower === 'nintendo gamecube' || lower === 'gamecube' || lower === 'gc' || lower === 'gcn') return 'GameCube';
+ 119 |   if (lower === 'nintendo wii' || lower === 'wii') return 'Wii';
+ 120 |   if (lower === 'nintendo wii u' || lower === 'wii u') return 'Wii U';
+ 121 |   if (lower === 'nintendo switch' || lower === 'switch' || lower === 'nintendo switch 2') return 'Switch';
+ 122 |   if (lower === 'playstation' || lower === 'playstation 1' || lower === 'ps1' || lower === 'psx') return 'PS1';
+ 123 |   if (lower === 'playstation 2' || lower === 'ps2') return 'PS2';
+ 124 |   if (lower === 'playstation 3' || lower === 'ps3') return 'PS3';
+ 125 |   if (lower === 'playstation 4' || lower === 'ps4') return 'PS4';
+ 126 |   if (lower === 'playstation 5' || lower === 'ps5') return 'PS5';
+ 127 |   if (lower === 'psp' || lower === 'playstation portable') return 'PSP';
+ 128 |   if (lower === 'sega genesis' || lower === 'genesis' || lower === 'mega drive' || lower === 'sega mega drive') return 'Genesis';
+ 129 |   if (lower === 'sega saturn' || lower === 'saturn') return 'Saturn';
+ 130 |   if (lower === 'dreamcast' || lower === 'sega dreamcast') return 'Dreamcast';
+ 131 |   if (lower === 'windows' || lower === 'pc' || lower === 'ms-dos' || lower === 'dos') return 'PC';
+ 132 |   if (lower === 'xbox' || lower === 'xbox 360' || lower === 'xbox one') return cleaned;
+ 133 |   if (lower === 'arcade') return 'Arcade';
+ 134 | 
+ 135 |   return cleaned.length > 16 ? cleaned.slice(0, 16).trim() : cleaned;
+ 136 | }
+
+=== FILE: packages/shared/tsconfig.json ===
+   1 | {
+   2 |   "extends": "../../tsconfig.base.json",
+   3 |   "compilerOptions": {
+   4 |     "lib": ["ES2022"],
+   5 |     "types": ["vitest/globals"]
+   6 |   },
+   7 |   "include": ["src/**/*.ts"]
+   8 | }
+
+=== FILE: tsconfig.base.json ===
+   1 | {
+   2 |   "compilerOptions": {
+   3 |     "target": "ES2022",
+   4 |     "module": "ESNext",
+   5 |     "moduleResolution": "bundler",
+   6 |     "strict": true,
+   7 |     "esModuleInterop": true,
+   8 |     "skipLibCheck": true,
+   9 |     "forceConsistentCasingInFileNames": true,
+  10 |     "resolveJsonModule": true,
+  11 |     "isolatedModules": true,
+  12 |     "noEmit": true
+  13 |   }
+  14 | }
+
+=== FILE: vitest.config.ts ===
+   1 | import { defineConfig } from 'vitest/config';
+   2 | import path from 'node:path';
+   3 | 
+   4 | export default defineConfig({
+   5 |   resolve: {
+   6 |     alias: {
+   7 |       '@vgtab/shared': path.resolve(__dirname, 'packages/shared/src/index.ts'),
+   8 |     },
+   9 |   },
+  10 |   test: {
+  11 |     globals: true,
+  12 |     environment: 'node',
+  13 |     include: [
+  14 |       'packages/shared/src/__tests__/**/*.test.ts',
+  15 |       'apps/api/test/**/*.test.ts',
+  16 |     ],
+  17 |   },
+  18 | });

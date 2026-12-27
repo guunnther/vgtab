@@ -1,4 +1,4 @@
-import { DIFFICULTY_ESTIMATOR_VERSION, type TabSummary } from '@vgtab/shared';
+import { DIFFICULTY_ESTIMATOR_VERSION, type TabSummary, type UnifiedTab } from '@vgtab/shared';
 import { fetchTabDetail } from './api';
 
 export interface RatingQueueProgress {
@@ -9,7 +9,9 @@ export interface RatingQueueProgress {
 }
 
 const MAX_PER_SEARCH = 15;
-const attemptedIds = new Set<string>();
+const MAX_FAILURES_PER_ID = 2;
+const completedIds = new Set<string>();
+const failureCounts = new Map<string, number>();
 
 /**
  * Determine whether a tab card still needs a difficulty rating fetch/estimate.
@@ -17,7 +19,8 @@ const attemptedIds = new Set<string>();
 export function needsDifficultyEstimate(tab: TabSummary): boolean {
   if (tab.format !== 'ascii') return false;
   if (tab.source === 'local-fixtures') return false;
-  if (attemptedIds.has(tab.id)) return false;
+  if (completedIds.has(tab.id)) return false;
+  if ((failureCounts.get(tab.id) ?? 0) >= MAX_FAILURES_PER_ID) return false;
   if (tab.difficulty === null || tab.difficulty === undefined) return true;
   if (tab.difficultyEstimated && (tab.estimatorVersion ?? 0) < DIFFICULTY_ESTIMATOR_VERSION) {
     return true;
@@ -27,15 +30,16 @@ export function needsDifficultyEstimate(tab: TabSummary): boolean {
 
 /**
  * Sequentially fetch & estimate unrated visible ASCII tabs in the background.
- * Relies on the built-in <= 1 req/sec host rate limiter in `localBackend.ts` / `apps/api`
- * and caches results permanently on disk / SQLite so each tab is only ever fetched once.
+ * Relies on the built-in <= 1 req/sec host rate limiter in `localBackend.ts` / `apps/api`,
+ * threads `AbortSignal` through fetches, and passes each updated tab to `onTabRated`
+ * so the caller can patch the React Query cache in-place without triggering a refetch storm.
  */
 export async function runRatingQueue(
   tabs: TabSummary[],
   options: {
     signal: AbortSignal;
     onProgress: (progress: RatingQueueProgress) => void;
-    onTabRated: () => void;
+    onTabRated: (tab: UnifiedTab) => void;
   },
 ): Promise<void> {
   const queue = tabs.filter(needsDifficultyEstimate).slice(0, MAX_PER_SEARCH);
@@ -47,7 +51,6 @@ export async function runRatingQueue(
   let done = 0;
   for (const tab of queue) {
     if (options.signal.aborted) break;
-    attemptedIds.add(tab.id);
     options.onProgress({
       active: true,
       done,
@@ -56,12 +59,16 @@ export async function runRatingQueue(
     });
 
     try {
-      await fetchTabDetail(tab.id);
+      const { tab: fetched } = await fetchTabDetail(tab.id, { signal: options.signal });
       if (!options.signal.aborted) {
-        options.onTabRated();
+        completedIds.add(tab.id);
+        options.onTabRated(fetched);
       }
     } catch {
-      // Non-fatal: skip transient network errors / unparseable pages
+      if (!options.signal.aborted) {
+        const nextFails = (failureCounts.get(tab.id) ?? 0) + 1;
+        failureCounts.set(tab.id, nextFails);
+      }
     }
 
     done += 1;
@@ -81,5 +88,6 @@ export async function runRatingQueue(
 }
 
 export function clearAttemptedRatingsCache(): void {
-  attemptedIds.clear();
+  completedIds.clear();
+  failureCounts.clear();
 }

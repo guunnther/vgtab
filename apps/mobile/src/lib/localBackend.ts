@@ -26,6 +26,14 @@ import {
   type TabsSearchResponse,
   type UnifiedTab,
 } from '@vgtab/shared';
+import {
+  isValidGameTabsSlugPath,
+  isValidNesPostId,
+  parseGameTabsDetailHtml,
+  parseGameTabsListingHtml,
+  parseNesPreBlock,
+  splitNesTitle,
+} from './gameTabsHtmlParsers';
 import { SAMPLE_VGM_GP5_BASE64 } from './sampleGp5';
 
 const CACHE_DIR = `${FileSystem.documentDirectory ?? ''}vgtab-cache/`;
@@ -48,11 +56,13 @@ interface SourceState {
 interface PersistedSyncState {
   'gametabs.net': SourceState;
   'nesgametabs.com': SourceState;
+  backfillVersion?: number;
 }
 
 const DEFAULT_SYNC_STATE: PersistedSyncState = {
   'gametabs.net': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
   'nesgametabs.com': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
+  backfillVersion: 0,
 };
 
 const LOCAL_FIXTURES: UnifiedTab[] = [
@@ -239,64 +249,83 @@ const LOCAL_FIXTURES: UnifiedTab[] = [
 
 // Simple per-host rate limiter (max 1 req/sec)
 const hostLastAt = new Map<string, number>();
-const hostQueues = new Map<string, Promise<unknown>>();
+const hostQueues = new Map<string, Promise<void>>();
 
-async function politeFetch(url: string, timeoutMs = 12_000): Promise<Response> {
+async function politeFetch(
+  url: string,
+  timeoutMs = 12_000,
+  externalSignal?: AbortSignal,
+): Promise<Response> {
   const host = url.match(/^https?:\/\/([^/]+)/i)?.[1]?.toLowerCase() ?? 'default';
   const prev = hostQueues.get(host) ?? Promise.resolve();
 
-  const next = prev
-    .catch(() => undefined)
-    .then(async () => {
-      const last = hostLastAt.get(host) ?? 0;
-      const waitMs = Math.max(0, last + 1000 - Date.now());
-      if (waitMs > 0) {
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
-      hostLastAt.set(host, Date.now());
+  let resolveTask!: (res: Response) => void;
+  let rejectTask!: (err: unknown) => void;
+  const resultPromise = new Promise<Response>((resolve, reject) => {
+    resolveTask = resolve;
+    rejectTask = reject;
+  });
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const res = await fetch(url, {
-          headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/json;q=0.9,*/*;q=0.8' },
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status} from ${host}`);
-        return res;
-      } finally {
-        clearTimeout(timer);
-      }
-    });
+  const next = prev.then(async () => {
+    if (externalSignal?.aborted) {
+      rejectTask(new Error('Request aborted'));
+      return;
+    }
 
-  hostQueues.set(host, next);
-  return next;
-}
+    const last = hostLastAt.get(host) ?? 0;
+    const waitMs = Math.max(0, last + 1000 - Date.now());
+    if (waitMs > 0) {
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, waitMs);
+        externalSignal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            r();
+          },
+          { once: true },
+        );
+      });
+    }
 
-function decodeHtml(str: string): string {
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#x27;|&#039;|&#39;/g, "'")
-    .replace(/&#8211;/g, '–')
-    .replace(/&#8212;/g, '—')
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/&nbsp;/g, ' ');
-}
+    if (externalSignal?.aborted) {
+      rejectTask(new Error('Request aborted'));
+      return;
+    }
 
-function stripTags(html: string): string {
-  return decodeHtml(html.replace(/<[^>]+>/g, ''));
-}
+    hostLastAt.set(host, Date.now());
 
-function slugToTitle(slug: string): string {
-  return slug
-    .split('-')
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} from ${host}`);
+      resolveTask(res);
+    } catch (err) {
+      rejectTask(err);
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  });
+
+  // Store only Promise<void> so resolved Response objects are never retained in memory
+  hostQueues.set(
+    host,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return resultPromise;
 }
 
 function safeFileKey(id: string): string {
@@ -306,274 +335,6 @@ function safeFileKey(id: string): string {
 function toSummary(tab: UnifiedTab, hasContent: boolean): TabSummary {
   const { rawContent: _unused, ...rest } = tab;
   return { ...rest, hasContent };
-}
-
-/**
- * Pure-TS parser for gametabs.net search/recent-tabs listing HTML (no DOM/Cheerio needed).
- */
-function parseGameTabsListingHtml(html: string): TabSummary[] {
-  const results: TabSummary[] = [];
-  const seen = new Set<string>();
-
-  // Match anchor tags wrapping `.results-list-item` cards
-  const cardRegex =
-    /<a\b[^>]*href="([^"]*\/tabs\/([^/"?#]+)\/([^/"?#]+)\/?)"[^>]*>([\s\S]*?<div[^>]*class="[^"]*results-list-item[\s\S]*?)<\/a>/gi;
-
-  let m: RegExpExecArray | null;
-  while ((m = cardRegex.exec(html)) !== null) {
-    const rawHref = m[1];
-    const gameSlug = m[2];
-    const songSlug = m[3];
-    const cardHtml = m[4];
-    const id = `gametabs:${gameSlug}/${songSlug}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-
-    const fullUrl = rawHref.startsWith('http')
-      ? rawHref
-      : `${GT_BASE}${rawHref.startsWith('/') ? '' : '/'}${rawHref}`;
-
-    // Primary title line inside `.split-row-left`
-    const firstSpan = cardHtml.match(/class="split-row-left"[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i);
-    const primary = firstSpan ? stripTags(firstSpan[1]).replace(/\s+/g, ' ').trim() : '';
-
-    let songTitle = primary;
-    let game = '';
-    const dashSplit = primary.match(/^(.+?)\s+-\s+(.+)$/);
-    if (dashSplit) {
-      songTitle = dashSplit[1].trim();
-      game = dashSplit[2].trim();
-    } else {
-      game = slugToTitle(gameSlug);
-      songTitle = primary || slugToTitle(songSlug);
-    }
-
-    const consoleMatch = cardHtml.match(/font-style:\s*italic[^>]*>([\s\S]*?)<\/span>/i);
-    const rawConsole = consoleMatch ? stripTags(consoleMatch[1]).trim() : '';
-
-    const tabberMatch = stripTags(cardHtml).match(/Tabber:\s*@?([^\n|·]+)/i);
-    const author = tabberMatch ? tabberMatch[1].trim() : 'Community';
-
-    let difficulty: number | null = null;
-    let qualityRating: number | null = null;
-    const pipRegex = /title="([^"]*rating[^"]*)"/gi;
-    let pm: RegExpExecArray | null;
-    while ((pm = pipRegex.exec(cardHtml)) !== null) {
-      const title = pm[1].trim();
-      const dm = title.match(/^(\d+(?:\.\d+)?)\s+average\s+difficulty\s+rating/i);
-      if (dm) difficulty = normalizeDifficulty(Number(dm[1]));
-      const qm = title.match(/^(\d+(?:\.\d+)?)\s+average\s+quality\s+rating/i);
-      if (qm) qualityRating = normalizeQualityRating(Number(qm[1]));
-    }
-
-    let format: TabFormat = 'ascii';
-    const lowerCard = cardHtml.toLowerCase();
-    if (lowerCard.includes('.gpx')) format = 'gpx';
-    else if (lowerCard.includes('.gp5')) format = 'gp5';
-    else if (lowerCard.includes('.gp4')) format = 'gp4';
-    else if (lowerCard.includes('.gp3')) format = 'gp3';
-
-    results.push({
-      id,
-      source: 'gametabs.net',
-      sourceUrl: fullUrl,
-      game: game || slugToTitle(gameSlug),
-      console: normalizeConsole(rawConsole),
-      songTitle: songTitle || slugToTitle(songSlug),
-      author,
-      tuning: 'Standard (E A D G B E)',
-      format,
-      difficulty,
-      qualityRating,
-      fileUrl: null,
-      hasContent: false,
-    });
-  }
-
-  return results;
-}
-
-/**
- * Pure-TS parser for a single gametabs.net tab page HTML.
- */
-function parseGameTabsDetailHtml(html: string, id: string, sourceUrl: string): UnifiedTab | null {
-  const preMatch =
-    html.match(/<pre[^>]*id="tab-text-view-text"[^>]*>([\s\S]*?)<\/pre>/i) ??
-    html.match(/<pre[^>]*>([\s\S]*?)<\/pre>/i);
-
-  let rawContent: string | null = null;
-  if (preMatch) {
-    const cleaned = decodeHtml(
-      preMatch[1].replace(/<\/?span[^>]*class="[^"]*tab-print-break[^"]*"[^>]*>/gi, ''),
-    )
-      .replace(/<[^>]+>/g, '')
-      .replace(/\r\n?/g, '\n')
-      .replace(/^\n+|\n+$/g, '');
-    if (cleaned.trim()) rawContent = cleaned;
-  }
-
-  // Detect downloadable GP file link if no <pre> block exists
-  let gpUrl: string | null = null;
-  let gpFormat: TabFormat | null = null;
-  const gpMatch = html.match(/href="([^"]+\.(gpx|gp5|gp4|gp3|gp)(?:[?#"][^"]*)?)"/i);
-  if (gpMatch) {
-    const href = gpMatch[1];
-    gpUrl = href.startsWith('http') ? href : `${GT_BASE}${href.startsWith('/') ? '' : '/'}${href}`;
-    gpFormat = gpMatch[2].toLowerCase() as TabFormat;
-  }
-
-  if (!rawContent && !gpUrl) return null;
-
-  const slugPath = id.replace(/^gametabs:/, '');
-  const [gameSlug, songSlug] = slugPath.split('/');
-
-  const h1Match = html.match(/<h1[^>]*id="tab-page-tab-name"[^>]*>([\s\S]*?)<\/h1>/i);
-  let songTitle = h1Match ? stripTags(h1Match[1]).trim() : '';
-  let game = '';
-  let author = '';
-
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (titleMatch) {
-    const titleText = stripTags(titleMatch[1]).trim();
-    const parsed = titleText.match(
-      /^(.+?)(?:\s+Guitar\s+Tab|\s+Bass\s+Tab|\s+Tab)?\s+-\s+(.+?)\s+\(by\s+([^)]+)\)\s*\|\s*Gametabs$/i,
-    );
-    if (parsed) {
-      if (!songTitle) songTitle = parsed[1].trim();
-      game = parsed[2].trim();
-      author = parsed[3].trim();
-    }
-  }
-
-  const platformMatch = stripTags(html).match(/Platform:\s*([^\n|]+)/i);
-  const consoleName = normalizeConsole(platformMatch ? platformMatch[1].trim() : '');
-
-  const tuningLinkMatch = html.match(/href="[^"]*tunings=\d+"[^>]*>([\s\S]*?)<\/a>/i);
-  const rawTuning = tuningLinkMatch ? stripTags(tuningLinkMatch[1]).trim() : '';
-  const tuning =
-    !rawTuning || rawTuning.replace(/\s+/g, '').toUpperCase() === 'EADGBE'
-      ? 'Standard (E A D G B E)'
-      : rawTuning;
-
-  // Authoritative embedded JSON ratings (never read `.how-ratings-work-dialog-example`)
-  const decodedHtml = html.replace(/&quot;/g, '"');
-  let difficulty: number | null = null;
-  let qualityRating: number | null = null;
-
-  const diffJson = decodedHtml.match(/"average_difficulty_rating"\s*:\s*(\d+(?:\.\d+)?|null)/i);
-  const hasAuthDiff = Boolean(diffJson);
-  if (diffJson && diffJson[1] !== 'null') {
-    difficulty = normalizeDifficulty(Number(diffJson[1]));
-  }
-  const qualJson = decodedHtml.match(/"average_quality_rating"\s*:\s*(\d+(?:\.\d+)?|null)/i);
-  const hasAuthQual = Boolean(qualJson);
-  if (qualJson && qualJson[1] !== 'null') {
-    qualityRating = normalizeQualityRating(Number(qualJson[1]));
-  }
-
-  // Fallback to non-dialog rating pips only when embedded JSON fields are absent
-  if (!hasAuthDiff || !hasAuthQual) {
-    const strippedDialogs = html.replace(
-      /<div[^>]*class="[^"]*(?:how-ratings-work-dialog-example|dialog)[^"]*"[\s\S]*?<\/div>/gi,
-      '',
-    );
-    const pipRegex = /title="([^"]*rating[^"]*)"/gi;
-    let pm: RegExpExecArray | null;
-    while ((pm = pipRegex.exec(strippedDialogs)) !== null) {
-      const title = pm[1].trim();
-      if (!hasAuthDiff && difficulty === null) {
-        const dm = title.match(/^(\d+(?:\.\d+)?)\s+average\s+difficulty\s+rating/i);
-        if (dm) difficulty = normalizeDifficulty(Number(dm[1]));
-      }
-      if (!hasAuthQual && qualityRating === null) {
-        const qm = title.match(/^(\d+(?:\.\d+)?)\s+average\s+quality\s+rating/i);
-        if (qm) qualityRating = normalizeQualityRating(Number(qm[1]));
-      }
-    }
-  }
-
-  return {
-    id,
-    source: 'gametabs.net',
-    sourceUrl,
-    game: game || slugToTitle(gameSlug || 'Unknown Game'),
-    console: consoleName,
-    songTitle: songTitle || slugToTitle(songSlug || 'Untitled'),
-    author: author || 'Community',
-    tuning,
-    format: !rawContent && gpFormat ? gpFormat : 'ascii',
-    difficulty,
-    qualityRating,
-    rawContent,
-    fileUrl: gpUrl,
-  };
-}
-
-function splitNesTitle(rawTitle: string): { game: string; songTitle: string; author: string } {
-  const decoded = decodeHtml(rawTitle).replace(/\s+/g, ' ').trim();
-  const parts = decoded.split(/\s*[–—-]\s*/).map((p) => p.trim()).filter(Boolean);
-  let game = 'NES Classic';
-  let songTitle = decoded;
-  let author = 'Community';
-  if (parts.length >= 3) {
-    game = parts[0];
-    const last = parts[parts.length - 1];
-    if (/^by\s+/i.test(last)) {
-      author = last.replace(/^by\s+/i, '').trim();
-      songTitle = parts.slice(1, -1).join(' - ');
-    } else {
-      songTitle = parts.slice(1).join(' - ');
-    }
-  } else if (parts.length === 2) {
-    game = parts[0];
-    songTitle = parts[1];
-  }
-  return { game, songTitle, author };
-}
-
-function parseNesPreBlock(
-  html: string,
-  fallback: { game: string; songTitle: string; author: string },
-): { game: string; songTitle: string; author: string; tuning: string; difficulty: number | null; qualityRating: number | null; rawContent: string } | null {
-  const preMatch = html.match(/<pre[^>]*>([\s\S]*?)<\/pre>/i);
-  if (!preMatch) return null;
-  const text = decodeHtml(preMatch[1].replace(/<[^>]+>/g, ''))
-    .replace(/\r\n?/g, '\n')
-    .replace(/\u00a0/g, ' ');
-
-  const lines = text.split('\n');
-  let startIdx = 0;
-  while (startIdx < lines.length) {
-    const t = lines[startIdx].trim();
-    if (t === '' || (t.startsWith('#') && t.endsWith('#'))) startIdx += 1;
-    else break;
-  }
-  const bodyLines = lines.slice(startIdx);
-  const rawContent = bodyLines.join('\n').replace(/^\n+|\n+$/g, '');
-  if (!rawContent.trim()) return null;
-
-  let { game, songTitle, author } = fallback;
-  let tuning = 'Standard (E A D G B E)';
-  let difficulty: number | null = null;
-  let qualityRating: number | null = null;
-
-  for (const line of bodyLines.slice(0, 24)) {
-    const gm = line.match(/^\s*Game:\s*(.+)$/i);
-    if (gm) game = gm[1].trim();
-    const sm = line.match(/^\s*(?:Song|Title|Track):\s*(.+)$/i);
-    if (sm) songTitle = sm[1].trim();
-    const am = line.match(/^\s*(?:Tabbed\s+by|Arranged\s+by|Author):\s*(.+)$/i);
-    if (am && author === 'Community') author = am[1].trim();
-    const dm = line.match(/^\s*Difficulty:\s*(.+)$/i);
-    if (dm) difficulty = normalizeDifficulty(dm[1].trim());
-    const qm = line.match(/^\s*(?:Quality|Rating):\s*(.+)$/i);
-    if (qm) qualityRating = normalizeQualityRating(qm[1].trim());
-    const tm = line.match(/^\s*(?:Tuning|Capo[^:\n]*):\s*(.+)$/i);
-    if (tm) tuning = tm[1].trim();
-    else if (/^\s*Capo\s+on\s+/i.test(line)) tuning = `Standard (E A D G B E) — ${line.trim()}`;
-  }
-
-  return { game, songTitle, author, tuning, difficulty, qualityRating, rawContent };
 }
 
 /**
@@ -635,14 +396,20 @@ class LocalMobileBackend {
             ...DEFAULT_SYNC_STATE['nesgametabs.com'],
             ...(parsed['nesgametabs.com'] ?? {}),
           },
+          backfillVersion: parsed.backfillVersion ?? 0,
         };
       }
     } catch {
       // Keep default sync state
     }
 
-    // Refresh stale/missing estimates across already-cached tab bodies on disk (zero network!)
-    await this.backfillEstimatedDifficulties();
+    // Run backfill only when estimator version advances, and non-blocking so cold starts stay instant
+    if ((this.syncState.backfillVersion ?? 0) < DIFFICULTY_ESTIMATOR_VERSION) {
+      void this.backfillEstimatedDifficulties().then(async () => {
+        this.syncState.backfillVersion = DIFFICULTY_ESTIMATOR_VERSION;
+        await this.persistSyncState();
+      });
+    }
 
     // Kick off non-blocking background initial/incremental sync on app launch
     void this.runSync();
@@ -696,9 +463,38 @@ class LocalMobileBackend {
     }
   }
 
-  private async persistCatalog(): Promise<void> {
-    const arr = Array.from(this.catalog.values());
-    await FileSystem.writeAsStringAsync(CATALOG_FILE, JSON.stringify(arr)).catch(() => undefined);
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistQueue: Promise<void> = Promise.resolve();
+  private searchCache = new Map<string, number>(); // key -> expiresAt ms
+  private static readonly SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+
+  private persistCatalog(immediate = false): Promise<void> {
+    if (immediate) {
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer);
+        this.persistTimer = null;
+      }
+      return this.enqueueCatalogWrite();
+    }
+    if (this.persistTimer) return this.persistQueue;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.enqueueCatalogWrite();
+    }, 500);
+    return this.persistQueue;
+  }
+
+  private enqueueCatalogWrite(): Promise<void> {
+    this.persistQueue = this.persistQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const tmpFile = `${CATALOG_FILE}.tmp`;
+        const payload = JSON.stringify(Array.from(this.catalog.values()));
+        await FileSystem.writeAsStringAsync(tmpFile, payload);
+        await FileSystem.moveAsync({ from: tmpFile, to: CATALOG_FILE });
+      })
+      .catch(() => undefined);
+    return this.persistQueue;
   }
 
   private async persistSyncState(): Promise<void> {
@@ -1032,104 +828,127 @@ class LocalMobileBackend {
       }
     }
 
-    // 3. For keyword searches: augment with live keyword search, console alias fetch,
-    //    AND gametabs.net /api/games/ fuzzy lookup ("baiten katos" -> "Baten Kaitos").
+    // 3. For keyword searches: augment with live keyword search (TTL-cached for 5 min!),
+    //    console alias fetch, AND gametabs.net /api/games/ fuzzy lookup.
     if (q) {
       const lowerQ = q.toLowerCase();
+      const cacheKey = `${lowerQ}|${(params.console ?? 'All').toLowerCase()}`;
+      const cachedUntil = this.searchCache.get(cacheKey) ?? 0;
+      const isFreshSearch = Date.now() < cachedUntil;
       const consoleAlias = resolveConsoleAlias(q);
-      const outcomes = await Promise.allSettled([
-        (async () => {
-          const res = await politeFetch(`${GT_BASE}/tabs?search=${encodeURIComponent(q)}`);
-          const html = await res.text();
-          const items = parseGameTabsListingHtml(html);
-          if (items.length > 0) {
-            this.upsertMetadata(items);
-            await this.persistCatalog();
-          }
-        })(),
-        !this.fetchedFuzzyQueries.has(lowerQ) && q.length >= 3
-          ? (async () => {
-              this.fetchedFuzzyQueries.add(lowerQ);
-              const res = await politeFetch(
-                `${GT_BASE}/api/games/?search=${encodeURIComponent(q)}`,
-              );
-              const data = (await res.json()) as {
-                results?: Array<{ id: number; slug: string; name: string }>;
-              };
-              const matches = filterFuzzyGameMatches(
-                q,
-                (data.results ?? []).filter((g) => g.slug && g.name),
-                2,
-              );
-              for (const g of matches) {
-                const gameRes = await politeFetch(
-                  `${GT_BASE}/tabs/${encodeURIComponent(g.slug)}`,
-                );
-                const gameHtml = await gameRes.text();
-                const items = parseGameTabsListingHtml(gameHtml);
-                if (items.length > 0) {
-                  this.upsertMetadata(items);
-                  await this.persistCatalog();
-                }
-              }
-            })()
-          : Promise.resolve(),
-        consoleAlias && !this.fetchedPlatforms.has(consoleAlias.toLowerCase())
-          ? (async () => {
-              const def = getConsoleDefinition(consoleAlias);
-              if (!def?.gameTabsPlatformId) return;
-              this.fetchedPlatforms.add(consoleAlias.toLowerCase());
-              const res = await politeFetch(
-                `${GT_BASE}/tabs?platforms=${def.gameTabsPlatformId}`,
-              );
+
+      if (!isFreshSearch) {
+        this.searchCache.set(cacheKey, Date.now() + LocalMobileBackend.SEARCH_CACHE_TTL_MS);
+        const outcomes = await Promise.allSettled([
+          (async () => {
+            const seenIds = new Set<string>();
+            for (let page = 1; page <= 2; page++) {
+              const url =
+                page === 1
+                  ? `${GT_BASE}/tabs?search=${encodeURIComponent(q)}`
+                  : `${GT_BASE}/tabs?search=${encodeURIComponent(q)}&page=${page}`;
+              const res = await politeFetch(url);
               const html = await res.text();
               const items = parseGameTabsListingHtml(html);
-              if (items.length > 0) {
-                this.upsertMetadata(items);
-                await this.persistCatalog();
+              if (items.length === 0) break;
+              const freshItems = items.filter((it) => !seenIds.has(it.id));
+              freshItems.forEach((it) => seenIds.add(it.id));
+              if (freshItems.length > 0) {
+                this.upsertMetadata(freshItems);
+                void this.persistCatalog();
               }
-            })()
-          : Promise.resolve(),
-        params.console && params.console !== 'All' && params.console !== 'NES'
-          ? Promise.resolve()
-          : (async () => {
-              const res = await politeFetch(
-                `${NES_WP_API}/posts?search=${encodeURIComponent(q)}&per_page=30&_fields=id,link,title`,
-              );
-              const posts = (await res.json()) as Array<{
-                id: number;
-                link: string;
-                title: { rendered: string };
-              }>;
-              if (Array.isArray(posts) && posts.length > 0) {
-                const items: TabSummary[] = posts.map((p) => {
-                  const parsed = splitNesTitle(p.title.rendered);
-                  return {
-                    id: `nesgametabs:${p.id}`,
-                    source: 'nesgametabs.com',
-                    sourceUrl: p.link,
-                    game: parsed.game,
-                    console: 'NES',
-                    songTitle: parsed.songTitle,
-                    author: parsed.author,
-                    tuning: 'Standard (E A D G B E)',
-                    format: 'ascii',
-                    difficulty: null,
-                    qualityRating: null,
-                    fileUrl: null,
-                    hasContent: false,
-                  };
-                });
-                this.upsertMetadata(items);
-                await this.persistCatalog();
-              }
-            })(),
-      ]);
+              if (items.length < 30) break;
+            }
+          })(),
+          !this.fetchedFuzzyQueries.has(lowerQ) && q.length >= 3
+            ? (async () => {
+                this.fetchedFuzzyQueries.add(lowerQ);
+                const res = await politeFetch(
+                  `${GT_BASE}/api/games/?search=${encodeURIComponent(q)}`,
+                );
+                const data = (await res.json()) as {
+                  results?: Array<{ id: number; slug: string; name: string }>;
+                };
+                const matches = filterFuzzyGameMatches(
+                  q,
+                  (data.results ?? []).filter((g) => g.slug && g.name),
+                  2,
+                );
+                for (const g of matches) {
+                  const gameRes = await politeFetch(
+                    `${GT_BASE}/tabs/${encodeURIComponent(g.slug)}`,
+                  );
+                  const gameHtml = await gameRes.text();
+                  const items = parseGameTabsListingHtml(gameHtml);
+                  if (items.length > 0) {
+                    this.upsertMetadata(items);
+                    void this.persistCatalog();
+                  }
+                }
+              })()
+            : Promise.resolve(),
+          consoleAlias && !this.fetchedPlatforms.has(consoleAlias.toLowerCase())
+            ? (async () => {
+                const def = getConsoleDefinition(consoleAlias);
+                if (!def?.gameTabsPlatformId) return;
+                this.fetchedPlatforms.add(consoleAlias.toLowerCase());
+                const res = await politeFetch(
+                  `${GT_BASE}/tabs?platforms=${def.gameTabsPlatformId}`,
+                );
+                const html = await res.text();
+                const items = parseGameTabsListingHtml(html);
+                if (items.length > 0) {
+                  this.upsertMetadata(items);
+                  void this.persistCatalog();
+                }
+              })()
+            : Promise.resolve(),
+          params.console && params.console !== 'All' && params.console !== 'NES'
+            ? Promise.resolve()
+            : (async () => {
+                const res = await politeFetch(
+                  `${NES_WP_API}/posts?search=${encodeURIComponent(q)}&per_page=30&_fields=id,link,title`,
+                );
+                const posts = (await res.json()) as Array<{
+                  id: number;
+                  link: string;
+                  title: { rendered: string };
+                }>;
+                if (Array.isArray(posts) && posts.length > 0) {
+                  const items: TabSummary[] = posts.map((p) => {
+                    const parsed = splitNesTitle(p.title.rendered);
+                    return {
+                      id: `nesgametabs:${p.id}`,
+                      source: 'nesgametabs.com',
+                      sourceUrl: p.link,
+                      game: parsed.game,
+                      console: 'NES',
+                      songTitle: parsed.songTitle,
+                      author: parsed.author,
+                      tuning: 'Standard (E A D G B E)',
+                      format: 'ascii',
+                      difficulty: null,
+                      qualityRating: null,
+                      fileUrl: null,
+                      hasContent: false,
+                    };
+                  });
+                  this.upsertMetadata(items);
+                  void this.persistCatalog();
+                }
+              })(),
+        ]);
 
-      for (const out of outcomes) {
-        if (out.status === 'rejected') {
-          warnings.push('Live search partially unavailable; showing cached matches.');
-          break;
+        let anyFailed = false;
+        for (const out of outcomes) {
+          if (out.status === 'rejected') {
+            anyFailed = true;
+            warnings.push('Live search partially unavailable; showing cached matches.');
+            break;
+          }
+        }
+        if (anyFailed) {
+          this.searchCache.delete(cacheKey);
         }
       }
     }
@@ -1194,7 +1013,10 @@ class LocalMobileBackend {
     };
   }
 
-  async getTabDetail(id: string): Promise<{ tab: UnifiedTab; warning?: string | null }> {
+  async getTabDetail(
+    id: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ tab: UnifiedTab; warning?: string | null }> {
     await this.ensureInitialized();
 
     // 1. Check built-in local fixtures
@@ -1214,7 +1036,7 @@ class LocalMobileBackend {
           if (enriched !== cached) {
             await FileSystem.writeAsStringAsync(tabFile, JSON.stringify(enriched)).catch(() => undefined);
             this.upsertMetadata([toSummary(enriched, true)]);
-            await this.persistCatalog();
+            void this.persistCatalog();
           }
           return { tab: enriched };
         }
@@ -1227,14 +1049,22 @@ class LocalMobileBackend {
     let fetched: UnifiedTab | null = null;
     if (id.startsWith('gametabs:')) {
       const slugPath = id.replace(/^gametabs:/, '');
+      if (!isValidGameTabsSlugPath(slugPath)) {
+        throw new Error(`Invalid gametabs identifier: ${id}`);
+      }
       const url = `${GT_BASE}/tabs/${slugPath}`;
-      const res = await politeFetch(url);
+      const res = await politeFetch(url, 12_000, options?.signal);
       const html = await res.text();
       fetched = parseGameTabsDetailHtml(html, id, url);
     } else if (id.startsWith('nesgametabs:')) {
       const postId = id.replace(/^nesgametabs:/, '');
+      if (!isValidNesPostId(postId)) {
+        throw new Error(`Invalid nesgametabs identifier: ${id}`);
+      }
       const res = await politeFetch(
         `${NES_WP_API}/posts/${postId}?_fields=id,link,title,content`,
+        12_000,
+        options?.signal,
       );
       const post = (await res.json()) as {
         id: number;
@@ -1270,10 +1100,10 @@ class LocalMobileBackend {
     // Attach v2 algorithmic difficulty estimate when no community rating exists
     fetched = this.attachEstimate(fetched);
 
-    // Persist full tab permanently across app starts + update catalog summary
+    // Persist full tab permanently across app starts + debounced catalog write
     await FileSystem.writeAsStringAsync(tabFile, JSON.stringify(fetched)).catch(() => undefined);
     this.upsertMetadata([toSummary(fetched, true)]);
-    await this.persistCatalog();
+    void this.persistCatalog();
 
     return { tab: fetched };
   }
@@ -1286,6 +1116,19 @@ class LocalMobileBackend {
   }
 
   async clearAndResync(): Promise<SyncStatusResponse> {
+    if (this.activeSync) {
+      await this.activeSync.catch(() => undefined);
+    }
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    await this.persistQueue.catch(() => undefined);
+
+    this.fetchedPlatforms.clear();
+    this.fetchedSeries.clear();
+    this.fetchedFuzzyQueries.clear();
+    this.searchCache.clear();
     this.catalog.clear();
     for (const fixture of LOCAL_FIXTURES) {
       this.catalog.set(fixture.id, toSummary(fixture, true));
@@ -1293,10 +1136,11 @@ class LocalMobileBackend {
     this.syncState = {
       'gametabs.net': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
       'nesgametabs.com': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
+      backfillVersion: DIFFICULTY_ESTIMATOR_VERSION,
     };
     await FileSystem.deleteAsync(CACHE_DIR, { idempotent: true }).catch(() => undefined);
     await FileSystem.makeDirectoryAsync(TABS_DIR, { intermediates: true }).catch(() => undefined);
-    await this.persistCatalog();
+    await this.persistCatalog(true);
     await this.persistSyncState();
     return this.runSync();
   }

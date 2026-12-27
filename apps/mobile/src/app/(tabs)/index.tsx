@@ -25,8 +25,10 @@ import {
   getSeriesById,
   matchesGenre,
   matchesSeries,
+  sortTabs,
   type DifficultyTier,
   type TabSortOption,
+  type TabsSearchResponse,
 } from '@vgtab/shared';
 import {
   GenresGrid,
@@ -197,7 +199,8 @@ export default function BrowseScreen() {
       selectedSort === 'difficulty_asc' ||
       selectedSort === 'difficulty_desc' ||
       Boolean(selectedSeriesId) ||
-      Boolean(selectedConsole !== 'All'));
+      Boolean(selectedGenreId) ||
+      selectedConsole !== 'All');
   const ratingKey = `${debouncedQuery}|${selectedConsole}|${selectedSeriesId ?? ''}|${selectedGenreId ?? ''}|${selectedSort}`;
   const tabsRef = useRef(data?.tabs ?? []);
   tabsRef.current = data?.tabs ?? [];
@@ -214,8 +217,33 @@ export default function BrowseScreen() {
       void runRatingQueue(tabsRef.current, {
         signal: controller.signal,
         onProgress: setRatingProgress,
-        onTabRated: () => {
-          queryClient.invalidateQueries({ queryKey: ['tabs'] });
+        onTabRated: (ratedTab) => {
+          // Patch React Query cache in-place so zero redundant search HTTP requests fire!
+          queryClient.setQueriesData<TabsSearchResponse>(
+            { queryKey: ['tabs'] },
+            (old) => {
+              if (!old) return old;
+              let changed = false;
+              const nextTabs = old.tabs.map((t) => {
+                if (t.id !== ratedTab.id) return t;
+                changed = true;
+                return {
+                  ...t,
+                  difficulty: ratedTab.difficulty,
+                  difficultyEstimated: ratedTab.difficultyEstimated,
+                  estimatorVersion: ratedTab.estimatorVersion,
+                  qualityRating: ratedTab.qualityRating ?? t.qualityRating,
+                  hasContent: true,
+                };
+              });
+              if (!changed) return old;
+              const sortedTabs =
+                selectedSort !== 'default'
+                  ? sortTabs(nextTabs, selectedSort)
+                  : nextTabs;
+              return { ...old, tabs: sortedTabs };
+            },
+          );
         },
       });
     }, 350);
@@ -224,7 +252,7 @@ export default function BrowseScreen() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [apiReady, shouldAutoRate, ratingKey, dataCount, queryClient]);
+  }, [apiReady, shouldAutoRate, ratingKey, dataCount, selectedSort, queryClient]);
 
   const handleSaveServerUrl = async () => {
     const saved = await setApiBaseUrl(serverUrlDraft);
