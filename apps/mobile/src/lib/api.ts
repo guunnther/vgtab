@@ -50,27 +50,11 @@ export function getLocalFixtureBinary(tabId: string): string | null {
 
 export async function loadSavedApiBaseUrl(): Promise<string> {
   if (Platform.OS === 'web') {
-    try {
-      const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
-      if (saved && /^https?:\/\/.+/i.test(saved.trim())) {
-        customRemoteUrl = saved.trim().replace(/\/+$/, '');
-      }
-    } catch {
-      // Keep default web URL
-    }
-    return customRemoteUrl ?? resolveDefaultRemoteUrl();
+    customRemoteUrl = resolveDefaultRemoteUrl();
+    return customRemoteUrl;
   }
 
-  try {
-    const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
-    if (saved && /^https?:\/\/.+/i.test(saved.trim())) {
-      customRemoteUrl = saved.trim().replace(/\/+$/, '');
-      return customRemoteUrl;
-    }
-  } catch {
-    // Keep standalone mode
-  }
-
+  // Native release builds always run in Standalone On-Device Mode.
   customRemoteUrl = process.env.EXPO_PUBLIC_API_URL
     ? process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '')
     : null;

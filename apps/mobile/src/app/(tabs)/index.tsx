@@ -45,10 +45,8 @@ import {
   fetchDiscoveryCounts,
   fetchSyncStatus,
   fetchTabs,
-  getApiBaseUrl,
   isStandaloneMode,
   loadSavedApiBaseUrl,
-  setApiBaseUrl,
   triggerSync,
 } from '@/lib/api';
 import {
@@ -94,8 +92,7 @@ export default function BrowseScreen() {
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
   const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [serverModalOpen, setServerModalOpen] = useState(false);
-  const [serverUrlDraft, setServerUrlDraft] = useState(getApiBaseUrl());
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [apiReady, setApiReady] = useState(false);
   const [ratingProgress, setRatingProgress] = useState<RatingQueueProgress>({
     active: false,
@@ -105,9 +102,7 @@ export default function BrowseScreen() {
   });
 
   useEffect(() => {
-    loadSavedApiBaseUrl()
-      .then((url) => setServerUrlDraft(url))
-      .finally(() => setApiReady(true));
+    loadSavedApiBaseUrl().finally(() => setApiReady(true));
   }, []);
 
   useEffect(() => {
@@ -275,15 +270,6 @@ export default function BrowseScreen() {
     };
   }, [apiReady, shouldAutoRate, ratingKey, dataCount, selectedSort, queryClient]);
 
-  const handleSaveServerUrl = async () => {
-    const saved = await setApiBaseUrl(serverUrlDraft);
-    setServerUrlDraft(saved);
-    setServerModalOpen(false);
-    await queryClient.invalidateQueries({ queryKey: ['tabs'] });
-    await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
-    await queryClient.invalidateQueries({ queryKey: ['consoles'] });
-  };
-
   const handleManualSync = async () => {
     try {
       await triggerSync(0);
@@ -420,13 +406,10 @@ export default function BrowseScreen() {
             </Pressable>
 
             <Pressable
-              onPress={() => {
-                setServerUrlDraft(getApiBaseUrl());
-                setServerModalOpen(true);
-              }}
+              onPress={() => setSettingsModalOpen(true)}
               style={styles.serverBtn}
               accessibilityRole="button"
-              accessibilityLabel="API server settings"
+              accessibilityLabel="Cache and sync settings"
             >
               <Ionicons name="settings-outline" size={16} color={darkPalette.textSecondary} />
             </Pressable>
@@ -599,37 +582,13 @@ export default function BrowseScreen() {
         ) : error ? (
           <View style={styles.center}>
             <Ionicons name="cloud-offline-outline" size={30} color={darkPalette.warning} />
-            <Text style={styles.emptyTitle}>Cannot reach VGTab API</Text>
+            <Text style={styles.emptyTitle}>Could not load tabs</Text>
             <Text style={styles.centerText}>
-              Target: {getApiBaseUrl()}{'\n'}Set your PC LAN IP or switch to Standalone On-Device Mode.
+              Please check your connection and try again.
             </Text>
-            <View style={styles.offlineActions}>
-              <Pressable onPress={() => refetch()} style={styles.retryBtn}>
-                <Text style={styles.retryText}>Retry</Text>
-              </Pressable>
-              {Platform.OS !== 'web' && !isStandaloneMode() ? (
-                <Pressable
-                  onPress={async () => {
-                    await setApiBaseUrl('');
-                    setServerUrlDraft('');
-                    await queryClient.invalidateQueries({ queryKey: ['tabs'] });
-                    await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
-                  }}
-                  style={styles.retryBtn}
-                >
-                  <Text style={styles.retryText}>Use On-Device Mode</Text>
-                </Pressable>
-              ) : null}
-              <Pressable
-                onPress={() => {
-                  setServerUrlDraft(getApiBaseUrl());
-                  setServerModalOpen(true);
-                }}
-                style={styles.retryBtn}
-              >
-                <Text style={styles.retryText}>Server URL</Text>
-              </Pressable>
-            </View>
+            <Pressable onPress={() => refetch()} style={styles.retryBtn}>
+              <Text style={styles.retryText}>Retry</Text>
+            </Pressable>
           </View>
         ) : (
           <FlatList
@@ -722,50 +681,37 @@ export default function BrowseScreen() {
         onReset={handleResetFilters}
       />
 
-      {/* Backend Mode / Server URL Modal */}
+      {/* Cache & Sync Settings Modal */}
       <Modal
-        visible={serverModalOpen}
+        visible={settingsModalOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setServerModalOpen(false)}
+        onRequestClose={() => setSettingsModalOpen(false)}
       >
         <Pressable
           style={styles.modalBackdrop}
-          onPress={() => setServerModalOpen(false)}
+          onPress={() => setSettingsModalOpen(false)}
           accessibilityLabel="Close settings modal"
         >
           <Pressable style={styles.modalCard} onPress={() => undefined}>
-            <Text style={styles.modalTitle}>Backend &amp; Cache Settings</Text>
+            <Text style={styles.modalTitle}>Cache &amp; Sync Settings</Text>
             <Text style={styles.modalHint}>
-              {Platform.OS === 'web'
-                ? 'Expo Web uses your VGTab API server URL (default http://localhost:8787).'
-                : isStandaloneMode()
-                  ? 'Running in Standalone On-Device Mode — tabs and index are cached directly on your phone with no PC needed. Optionally enter a PC API URL below to override.'
-                  : `Connected to remote API: ${getApiBaseUrl()}. Clear the field and save to return to Standalone On-Device Mode.`}
+              {isStandaloneMode()
+                ? 'Tabs and your catalog index are cached directly on this device for offline reading. Checking for new tabs only fetches recent additions.'
+                : Platform.OS === 'web'
+                  ? 'Web preview uses the bundled catalog service to browse and preview tabs.'
+                  : 'Tabs and your catalog index are cached on this device.'}
             </Text>
-            <TextInput
-              value={serverUrlDraft}
-              onChangeText={setServerUrlDraft}
-              placeholder={
-                Platform.OS === 'web'
-                  ? 'http://localhost:8787'
-                  : 'Leave blank for Standalone Mode'
-              }
-              placeholderTextColor={darkPalette.textMuted}
-              style={styles.modalInput}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-            />
             {isStandaloneMode() ? (
               <Pressable
                 onPress={async () => {
                   clearAttemptedRatingsCache();
                   await clearCacheAndResync();
-                  setServerModalOpen(false);
+                  setSettingsModalOpen(false);
                   await queryClient.invalidateQueries({ queryKey: ['tabs'] });
                   await queryClient.invalidateQueries({ queryKey: ['sync-status'] });
                   await queryClient.invalidateQueries({ queryKey: ['consoles'] });
+                  await queryClient.invalidateQueries({ queryKey: ['discovery-counts'] });
                 }}
                 style={styles.clearCacheBtn}
               >
@@ -775,16 +721,10 @@ export default function BrowseScreen() {
             ) : null}
             <View style={styles.modalButtons}>
               <Pressable
-                onPress={() => setServerModalOpen(false)}
-                style={styles.modalBtnSecondary}
-              >
-                <Text style={styles.modalBtnSecondaryText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={handleSaveServerUrl}
+                onPress={() => setSettingsModalOpen(false)}
                 style={styles.modalBtnPrimary}
               >
-                <Text style={styles.modalBtnPrimaryText}>Save &amp; Retry</Text>
+                <Text style={styles.modalBtnPrimaryText}>Done</Text>
               </Pressable>
             </View>
           </Pressable>
@@ -1067,10 +1007,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  offlineActions: {
-    flexDirection: 'row',
-    gap: 10,
-  },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.72)',
@@ -1098,33 +1034,11 @@ const styles = StyleSheet.create({
     color: darkPalette.textMuted,
     lineHeight: 18,
   },
-  modalInput: {
-    backgroundColor: darkPalette.bg,
-    borderWidth: 1,
-    borderColor: darkPalette.border,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: darkPalette.text,
-    fontSize: 14,
-  },
   modalButtons: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
     gap: 10,
     marginTop: 4,
-  },
-  modalBtnSecondary: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: darkPalette.border,
-  },
-  modalBtnSecondaryText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: darkPalette.textSecondary,
   },
   modalBtnPrimary: {
     paddingHorizontal: 16,
