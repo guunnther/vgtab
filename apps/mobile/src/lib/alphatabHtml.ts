@@ -183,9 +183,12 @@ export function buildAlphaTabHtml(
 
       function loadScoreIntoSynth(score) {
         try {
+          if (synth) synth.stop();
           midiLoaded = false;
           playerReadySent = false;
           lastBarIndex = -1;
+          lastEndTime = 0;
+          lastEndTick = 0;
           var mbs = score.masterBars || [];
           barStarts = mbs.map(function (mb) { return mb.start || 0; });
           barDurations = mbs.map(function (mb) {
@@ -337,6 +340,7 @@ export function buildAlphaTabHtml(
               var targetMs = Math.max(0, Number(msg.payload) || 0);
               synth.timePosition = targetMs;
               lastBarIndex = -1;
+              emitPosition(targetMs, lastEndTime, synth.tickPosition || 0, lastEndTick || totalScoreTicks, true);
             }
           } else if (msg.type === 'setSpeed') {
             if (synth) {

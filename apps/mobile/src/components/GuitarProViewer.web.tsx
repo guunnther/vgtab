@@ -88,6 +88,11 @@ export function GuitarProViewer({
   const barDurationsRef = useRef<number[]>([]);
   const totalTicksRef = useRef<number>(0);
 
+  const isDarkRef = useRef(isDarkMode);
+  isDarkRef.current = isDarkMode;
+  const togglesRef = useRef({ looping, metronome, countIn, tempoScale });
+  togglesRef.current = { looping, metronome, countIn, tempoScale };
+
   useEffect(() => {
     let disposed = false;
     let resizeObserver: ResizeObserver | null = null;
@@ -108,6 +113,7 @@ export function GuitarProViewer({
 
         const containerW = hostRef.current.clientWidth || 360;
         const responsiveScale = containerW < 500 ? 0.65 : 0.92;
+        const dark = isDarkRef.current;
 
         const api = new alphaTab.AlphaTabApi(hostRef.current, {
           core: {
@@ -121,12 +127,12 @@ export function GuitarProViewer({
             stretchForce: 0.85,
             padding: [16, 8, 16, 8],
             resources: {
-              mainGlyphColor: isDarkMode ? '#E2E8F0' : '#0F172A',
-              secondaryGlyphColor: isDarkMode ? '#94A3B8' : '#475569',
-              staffLineColor: isDarkMode ? '#475569' : '#64748B',
-              barSeparatorColor: isDarkMode ? '#64748B' : '#334155',
-              scoreInfoColor: isDarkMode ? '#F1F5F9' : '#0F172A',
-              barNumberColor: isDarkMode ? '#38BDF8' : '#0284C7',
+              mainGlyphColor: dark ? '#FDE68A' : '#22180F',
+              secondaryGlyphColor: dark ? '#A8947A' : '#7C6850',
+              staffLineColor: dark ? '#574534' : '#9A8468',
+              barSeparatorColor: dark ? '#7C634A' : '#574534',
+              scoreInfoColor: dark ? '#FEF3C7' : '#22180F',
+              barNumberColor: dark ? '#F59E0B' : '#D97706',
             },
           },
           player: {
@@ -163,7 +169,13 @@ export function GuitarProViewer({
           }
         });
         api.playerReady.on(() => {
-          if (!disposed) setPlayerReady(true);
+          if (disposed) return;
+          const t = togglesRef.current;
+          api.isLooping = t.looping;
+          api.metronomeVolume = t.metronome ? 1 : 0;
+          api.countInVolume = t.countIn ? 1 : 0;
+          api.playbackSpeed = t.tempoScale;
+          setPlayerReady(true);
         });
         api.playerStateChanged.on((e: any) => {
           if (!disposed) setPlaying(e.state === 1);
@@ -268,7 +280,27 @@ export function GuitarProViewer({
         apiRef.current = null;
       }
     };
-  }, [fileUrl, base64Data, isDarkMode]);
+  }, [fileUrl, base64Data]);
+
+  // Update theme in-place without tearing down alphaTab or interrupting audio playback
+  useEffect(() => {
+    const api = apiRef.current;
+    const alphaTab = typeof window !== 'undefined' ? (window as any).alphaTab : null;
+    if (!api || !alphaTab?.model?.Color) return;
+    try {
+      const res = api.settings.display.resources;
+      res.mainGlyphColor = alphaTab.model.Color.fromJson(isDarkMode ? '#FDE68A' : '#22180F');
+      res.secondaryGlyphColor = alphaTab.model.Color.fromJson(isDarkMode ? '#A8947A' : '#7C6850');
+      res.staffLineColor = alphaTab.model.Color.fromJson(isDarkMode ? '#574534' : '#9A8468');
+      res.barSeparatorColor = alphaTab.model.Color.fromJson(isDarkMode ? '#7C634A' : '#574534');
+      res.scoreInfoColor = alphaTab.model.Color.fromJson(isDarkMode ? '#FEF3C7' : '#22180F');
+      res.barNumberColor = alphaTab.model.Color.fromJson(isDarkMode ? '#F59E0B' : '#D97706');
+      api.updateSettings();
+      api.render();
+    } catch {
+      // Ignore transient theme update errors
+    }
+  }, [isDarkMode]);
 
   const handleTogglePlay = () => {
     const api = apiRef.current;
@@ -403,7 +435,7 @@ export function GuitarProViewer({
             onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
             onSlidingComplete={(v) => {
               if (apiRef.current) apiRef.current.timePosition = Math.max(0, v);
-              smoothPlayback.finishSeek();
+              smoothPlayback.finishSeek(v);
             }}
             minimumTrackTintColor={palette.accentAlt}
             maximumTrackTintColor={palette.border}
@@ -431,9 +463,9 @@ export function GuitarProViewer({
             <Ionicons
               name={playing ? 'pause' : 'play'}
               size={16}
-              color={playing ? '#0B0E14' : palette.accent}
+              color={playing ? palette.onAccent : palette.accent}
             />
-            <Text style={[styles.playLabel, { color: playing ? '#0B0E14' : palette.accent }]}>
+            <Text style={[styles.playLabel, { color: playing ? palette.onAccent : palette.accent }]}>
               {playing ? 'Pause' : 'Play'}
             </Text>
           </Pressable>
@@ -466,7 +498,7 @@ export function GuitarProViewer({
               styles.chipBtn,
               {
                 borderColor: metronome ? palette.accentAlt : palette.border,
-                backgroundColor: metronome ? 'rgba(74, 222, 128, 0.14)' : 'transparent',
+                backgroundColor: metronome ? palette.accentAltSoft : 'transparent',
               },
             ]}
             accessibilityLabel="Toggle metronome"

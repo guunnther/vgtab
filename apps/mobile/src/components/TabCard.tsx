@@ -197,13 +197,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
-    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+    backgroundColor: 'rgba(168, 148, 122, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.25)',
+    borderColor: 'rgba(168, 148, 122, 0.28)',
   },
   formatBadgeGp: {
-    backgroundColor: 'rgba(74, 222, 128, 0.14)',
-    borderColor: 'rgba(74, 222, 128, 0.35)',
+    backgroundColor: darkPalette.accentAltSoft,
+    borderColor: 'rgba(52, 211, 153, 0.35)',
   },
   formatText: {
     fontSize: 10,
@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
-    backgroundColor: 'rgba(74, 222, 128, 0.1)',
+    backgroundColor: darkPalette.accentAltSoft,
   },
   offlineText: {
     fontSize: 10,
@@ -298,7 +298,7 @@ const styles = StyleSheet.create({
   qualityText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#FDE68A',
+    color: darkPalette.qualityText,
   },
   estimatingPill: {
     paddingHorizontal: 8,

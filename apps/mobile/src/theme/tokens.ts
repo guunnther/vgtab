@@ -11,6 +11,9 @@ export interface ThemePalette {
   accent: string;
   accentSoft: string;
   accentAlt: string;
+  accentAltSoft: string;
+  onAccent: string;
+  qualityText: string;
   warning: string;
   warningSoft: string;
   danger: string;
@@ -38,6 +41,9 @@ export const darkPalette: ThemePalette = {
   accent: '#F59E0B',
   accentSoft: 'rgba(245, 158, 11, 0.16)',
   accentAlt: '#34D399',
+  accentAltSoft: 'rgba(52, 211, 153, 0.14)',
+  onAccent: '#120F0C',
+  qualityText: '#FDE68A',
   warning: '#FB923C',
   warningSoft: 'rgba(251, 146, 60, 0.16)',
   danger: '#F87171',
@@ -64,6 +70,9 @@ export const lightPalette: ThemePalette = {
   accent: '#D97706',
   accentSoft: 'rgba(217, 119, 6, 0.14)',
   accentAlt: '#059669',
+  accentAltSoft: 'rgba(5, 150, 105, 0.12)',
+  onAccent: '#FFFFFF',
+  qualityText: '#92400E',
   warning: '#EA580C',
   warningSoft: 'rgba(234, 88, 12, 0.12)',
   danger: '#DC2626',

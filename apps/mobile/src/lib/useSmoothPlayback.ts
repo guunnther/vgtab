@@ -19,7 +19,7 @@ export interface SmoothPlaybackState {
   totalBars: number;
   updateFromEngine: (input: PlaybackSyncInput) => void;
   previewSeekMs: (ms: number) => void;
-  finishSeek: () => void;
+  finishSeek: (targetMs?: number) => void;
   reset: () => void;
 }
 
@@ -108,8 +108,18 @@ export function useSmoothPlayback(isPlaying: boolean): SmoothPlaybackState {
     }));
   }, []);
 
-  const finishSeek = useCallback(() => {
+  const finishSeek = useCallback((targetMs?: number) => {
     isSeekingRef.current = false;
+    const end = anchorRef.current.endTime;
+    if (typeof targetMs === 'number' && Number.isFinite(targetMs)) {
+      const clamped = end > 0 ? clamp(targetMs, 0, end) : Math.max(0, targetMs);
+      anchorRef.current.currentTime = clamped;
+      setState((prev) => ({
+        ...prev,
+        smoothTimeMs: clamped,
+        smoothProgress: end > 0 ? clamp(clamped / end, 0, 1) : 0,
+      }));
+    }
     anchorRef.current.receivedAt = nowPerf();
   }, []);
 

@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
@@ -41,6 +42,19 @@ export function GuitarProViewer({
   const [countIn, setCountIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const smoothPlayback = useSmoothPlayback(playing);
+  const lastSpeedSentRef = useRef(0);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    if (playing) {
+      activateKeepAwakeAsync('vgtab-gp-reader').catch(() => undefined);
+    } else {
+      deactivateKeepAwake('vgtab-gp-reader').catch(() => undefined);
+    }
+    return () => {
+      deactivateKeepAwake('vgtab-gp-reader').catch(() => undefined);
+    };
+  }, [playing]);
 
   const inlineHtml = useMemo(() => buildAlphaTabHtml(isDarkMode, { headless: false }), []);
 
@@ -194,7 +208,7 @@ export function GuitarProViewer({
             onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
             onSlidingComplete={(v) => {
               sendToWebView({ type: 'seekTime', payload: v });
-              smoothPlayback.finishSeek();
+              smoothPlayback.finishSeek(v);
             }}
             minimumTrackTintColor={palette.accentAlt}
             maximumTrackTintColor={palette.border}
@@ -222,9 +236,9 @@ export function GuitarProViewer({
             <Ionicons
               name={playing ? 'pause' : 'play'}
               size={16}
-              color={playing ? '#0B0E14' : palette.accent}
+              color={playing ? palette.onAccent : palette.accent}
             />
-            <Text style={[styles.playLabel, { color: playing ? '#0B0E14' : palette.accent }]}>
+            <Text style={[styles.playLabel, { color: playing ? palette.onAccent : palette.accent }]}>
               {playing ? 'Pause' : 'Play'}
             </Text>
           </Pressable>
@@ -267,7 +281,7 @@ export function GuitarProViewer({
               styles.chipBtn,
               {
                 borderColor: metronome ? palette.accentAlt : palette.border,
-                backgroundColor: metronome ? 'rgba(74, 222, 128, 0.14)' : 'transparent',
+                backgroundColor: metronome ? palette.accentAltSoft : 'transparent',
               },
             ]}
           >
@@ -320,6 +334,14 @@ export function GuitarProViewer({
             step={0.05}
             value={tempoScale}
             onValueChange={(v) => {
+              setTempoScale(v);
+              const now = Date.now();
+              if (now - lastSpeedSentRef.current > 80) {
+                lastSpeedSentRef.current = now;
+                sendToWebView({ type: 'setSpeed', payload: v });
+              }
+            }}
+            onSlidingComplete={(v) => {
               setTempoScale(v);
               sendToWebView({ type: 'setSpeed', payload: v });
             }}

@@ -57,7 +57,7 @@ function formatMs(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function interpolateAnchorCol(anchors: BarCursorAnchor[], progress: number): number {
+export function interpolateAnchorCol(anchors: BarCursorAnchor[], progress: number): number {
   if (anchors.length === 0) return 0;
   if (progress <= anchors[0].progress) return anchors[0].col;
   for (let i = 1; i < anchors.length; i++) {
@@ -70,6 +70,123 @@ function interpolateAnchorCol(anchors: BarCursorAnchor[], progress: number): num
   }
   return anchors[anchors.length - 1].col;
 }
+
+interface StaffChunkCardProps {
+  chunkKey: string;
+  text: string;
+  isActive: boolean;
+  rangeStartFraction: number;
+  cursorFraction: number;
+  measureProgress: number;
+  innerWidth: number;
+  fontSize: number;
+  lineHeight: number;
+  palette: ReturnType<typeof useReaderPrefs>['palette'];
+  onMeasureCardY: (key: string, y: number) => void;
+  onMeasureInnerW: (key: string, w: number) => void;
+}
+
+const StaffChunkCard = React.memo(function StaffChunkCard({
+  chunkKey,
+  text,
+  isActive,
+  rangeStartFraction,
+  cursorFraction,
+  measureProgress,
+  innerWidth,
+  fontSize,
+  lineHeight,
+  palette,
+  onMeasureCardY,
+  onMeasureInnerW,
+}: StaffChunkCardProps) {
+  const sweepStartPx = isActive && innerWidth > 0 ? rangeStartFraction * innerWidth : 0;
+  const cursorPx = isActive && innerWidth > 0 ? cursorFraction * innerWidth : 0;
+
+  return (
+    <View
+      onLayout={(ev) => onMeasureCardY(chunkKey, ev.nativeEvent.layout.y)}
+      style={[
+        styles.staffCard,
+        {
+          backgroundColor: palette.tabStaffBg,
+          borderColor: isActive ? palette.accent : palette.border,
+          borderLeftColor: isActive ? palette.accentAlt : palette.tabStaffBorder,
+        },
+      ]}
+    >
+      {isActive ? (
+        <View
+          pointerEvents="none"
+          style={[styles.chunkTopProgressTrack, { backgroundColor: palette.border }]}
+        >
+          <View
+            style={[
+              styles.chunkTopProgressFill,
+              {
+                width: `${Math.round(measureProgress * 1000) / 10}%`,
+                backgroundColor: palette.accentAlt,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
+
+      <View
+        style={styles.staffInner}
+        onLayout={(ev) => {
+          const w = ev.nativeEvent.layout.width;
+          if (w > 0 && Math.abs(innerWidth - w) > 0.5) {
+            onMeasureInnerW(chunkKey, w);
+          }
+        }}
+      >
+        {isActive && innerWidth > 0 ? (
+          <>
+            <View
+              pointerEvents="none"
+              style={[
+                styles.playheadSweep,
+                {
+                  left: sweepStartPx,
+                  width: Math.max(0, cursorPx - sweepStartPx),
+                  backgroundColor: palette.accentAltSoft,
+                },
+              ]}
+            />
+            <View
+              pointerEvents="none"
+              style={[
+                styles.playheadLine,
+                {
+                  left: Math.max(0, cursorPx - 1),
+                  backgroundColor: palette.accentAlt,
+                  shadowColor: palette.accentAlt,
+                },
+              ]}
+            />
+          </>
+        ) : null}
+        <Text
+          selectable
+          allowFontScaling={false}
+          style={[
+            styles.staffText,
+            {
+              color: palette.tabText,
+              fontSize,
+              lineHeight,
+              fontFamily: monoFontFamily,
+            },
+          ]}
+          testID="ascii-staff-chunk"
+        >
+          {text}
+        </Text>
+      </View>
+    </View>
+  );
+});
 
 export function AsciiTabReader({
   rawContent,
@@ -128,6 +245,18 @@ export function AsciiTabReader({
     setBpm(compiled.detectedBpm || 110);
   }, [compiled.detectedBpm]);
 
+  // Reset playback state cleanly and re-apply custom BPM whenever voice/feel reloads alphaTex
+  const bpmRef = useRef(bpm);
+  bpmRef.current = bpm;
+  useEffect(() => {
+    smoothPlayback.reset();
+    setIsPlayingAudio(false);
+    if (playerReady) {
+      const base = Math.max(40, compiled.detectedBpm || 110);
+      synthRef.current?.setSpeed(bpmRef.current / base);
+    }
+  }, [compiled.alphaTex]);
+
   // Apply live BPM changes smoothly via playbackSpeed multiplier (no score reload!)
   useEffect(() => {
     if (!playerReady) return;
@@ -135,6 +264,7 @@ export function AsciiTabReader({
     synthRef.current?.setSpeed(bpm / base);
   }, [bpm, compiled.detectedBpm, playerReady]);
 
+  const blocksWrapYRef = useRef(0);
   const chunkYOffsetsRef = useRef<Record<string, number>>({});
   const lastScrolledChunkRef = useRef<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
@@ -145,6 +275,23 @@ export function AsciiTabReader({
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number | null>(null);
   const speedRef = useRef(autoScrollSpeed);
+
+  const handleMeasureCardY = useCallback((key: string, y: number) => {
+    chunkYOffsetsRef.current[key] = y;
+  }, []);
+
+  const handleMeasureInnerW = useCallback((key: string, w: number) => {
+    setChunkWidths((prev) => {
+      if (Math.abs((prev[key] ?? 0) - w) <= 0.5) return prev;
+      return { ...prev, [key]: w };
+    });
+  }, []);
+
+  // Reset cached chunk measurements when reflow parameters change
+  useEffect(() => {
+    setChunkWidths({});
+    chunkYOffsetsRef.current = {};
+  }, [fontSize, containerWidth, rawContent]);
 
   useEffect(() => {
     speedRef.current = autoScrollSpeed;
@@ -336,8 +483,9 @@ export function AsciiTabReader({
       return;
     }
     if (lastScrolledChunkRef.current === activeChunkKey) return;
-    const targetY = chunkYOffsetsRef.current[activeChunkKey];
-    if (typeof targetY === 'number') {
+    const relY = chunkYOffsetsRef.current[activeChunkKey];
+    if (typeof relY === 'number') {
+      const targetY = blocksWrapYRef.current + relY;
       lastScrolledChunkRef.current = activeChunkKey;
       const viewTop = scrollOffsetRef.current;
       const viewBottom = viewTop + Math.max(200, viewportHeightRef.current);
@@ -424,7 +572,12 @@ export function AsciiTabReader({
           ) : null}
         </View>
 
-        <View style={styles.blocksWrap}>
+        <View
+          style={styles.blocksWrap}
+          onLayout={(ev) => {
+            blocksWrapYRef.current = ev.nativeEvent.layout.y;
+          }}
+        >
           {renderedBlocks.map((item) => {
             if (item.type === 'text') {
               return (
@@ -453,103 +606,22 @@ export function AsciiTabReader({
             }
 
             const isActiveChunk = activeCursor?.chunkKey === item.key;
-            const innerW = chunkWidths[item.key] ?? 0;
-            const sweepStartPx =
-              isActiveChunk && innerW > 0 ? activeCursor.rangeStartFraction * innerW : 0;
-            const cursorPx =
-              isActiveChunk && innerW > 0 ? activeCursor.cursorFraction * innerW : 0;
-
             return (
-              <View
+              <StaffChunkCard
                 key={item.key}
-                onLayout={(ev) => {
-                  chunkYOffsetsRef.current[item.key] = ev.nativeEvent.layout.y;
-                }}
-                style={[
-                  styles.staffCard,
-                  {
-                    backgroundColor: palette.tabStaffBg,
-                    borderColor: isActiveChunk ? palette.accent : palette.border,
-                    borderLeftColor: isActiveChunk
-                      ? palette.accentAlt
-                      : palette.tabStaffBorder,
-                  },
-                ]}
-              >
-                {isActiveChunk ? (
-                  <View
-                    pointerEvents="none"
-                    style={[
-                      styles.chunkTopProgressTrack,
-                      { backgroundColor: palette.border },
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.chunkTopProgressFill,
-                        {
-                          width: `${Math.round(activeCursor.measureProgress * 1000) / 10}%`,
-                          backgroundColor: palette.accentAlt,
-                        },
-                      ]}
-                    />
-                  </View>
-                ) : null}
-
-                <View
-                  style={styles.staffInner}
-                  onLayout={(ev) => {
-                    const w = ev.nativeEvent.layout.width;
-                    if (w > 0 && Math.abs((chunkWidths[item.key] ?? 0) - w) > 0.5) {
-                      setChunkWidths((prev) => ({ ...prev, [item.key]: w }));
-                    }
-                  }}
-                >
-                  {isActiveChunk && innerW > 0 ? (
-                    <>
-                      <View
-                        pointerEvents="none"
-                        style={[
-                          styles.playheadSweep,
-                          {
-                            left: sweepStartPx,
-                            width: Math.max(0, cursorPx - sweepStartPx),
-                            backgroundColor: isDarkMode
-                              ? 'rgba(74, 222, 128, 0.14)'
-                              : 'rgba(2, 132, 199, 0.12)',
-                          },
-                        ]}
-                      />
-                      <View
-                        pointerEvents="none"
-                        style={[
-                          styles.playheadLine,
-                          {
-                            left: Math.max(0, cursorPx - 1),
-                            backgroundColor: palette.accentAlt,
-                            shadowColor: palette.accentAlt,
-                          },
-                        ]}
-                      />
-                    </>
-                  ) : null}
-                  <Text
-                    selectable
-                    style={[
-                      styles.staffText,
-                      {
-                        color: palette.tabText,
-                        fontSize,
-                        lineHeight,
-                        fontFamily: monoFontFamily,
-                      },
-                    ]}
-                    testID="ascii-staff-chunk"
-                  >
-                    {item.text}
-                  </Text>
-                </View>
-              </View>
+                chunkKey={item.key}
+                text={item.text}
+                isActive={isActiveChunk}
+                rangeStartFraction={isActiveChunk ? activeCursor.rangeStartFraction : 0}
+                cursorFraction={isActiveChunk ? activeCursor.cursorFraction : 0}
+                measureProgress={isActiveChunk ? activeCursor.measureProgress : 0}
+                innerWidth={chunkWidths[item.key] ?? 0}
+                fontSize={fontSize}
+                lineHeight={lineHeight}
+                palette={palette}
+                onMeasureCardY={handleMeasureCardY}
+                onMeasureInnerW={handleMeasureInnerW}
+              />
             );
           })}
         </View>
@@ -624,7 +696,7 @@ export function AsciiTabReader({
                 onValueChange={(val) => smoothPlayback.previewSeekMs(val)}
                 onSlidingComplete={(val) => {
                   synthRef.current?.seekTime(val);
-                  smoothPlayback.finishSeek();
+                  smoothPlayback.finishSeek(val);
                 }}
                 minimumTrackTintColor={palette.accentAlt}
                 maximumTrackTintColor={palette.border}
@@ -694,7 +766,7 @@ export function AsciiTabReader({
                         {
                           borderColor: active ? palette.accentAlt : palette.border,
                           backgroundColor: active
-                            ? 'rgba(74, 222, 128, 0.14)'
+                            ? palette.accentAltSoft
                             : 'transparent',
                         },
                       ]}
@@ -748,7 +820,7 @@ export function AsciiTabReader({
                     {
                       borderColor: metronome ? palette.accentAlt : palette.border,
                       backgroundColor: metronome
-                        ? 'rgba(74, 222, 128, 0.14)'
+                        ? palette.accentAltSoft
                         : 'transparent',
                     },
                   ]}
@@ -817,7 +889,7 @@ export function AsciiTabReader({
                 {
                   backgroundColor: isPlayingAudio
                     ? palette.accentAlt
-                    : 'rgba(74, 222, 128, 0.14)',
+                    : palette.accentAltSoft,
                   borderColor: palette.accentAlt,
                   opacity: playerReady ? 1 : 0.5,
                 },
@@ -829,12 +901,12 @@ export function AsciiTabReader({
               <Ionicons
                 name={isPlayingAudio ? 'pause' : 'musical-notes'}
                 size={15}
-                color={isPlayingAudio ? '#0B0E14' : palette.accentAlt}
+                color={isPlayingAudio ? palette.onAccent : palette.accentAlt}
               />
               <Text
                 style={[
                   styles.playButtonText,
-                  { color: isPlayingAudio ? '#0B0E14' : palette.accentAlt },
+                  { color: isPlayingAudio ? palette.onAccent : palette.accentAlt },
                 ]}
               >
                 {isPlayingAudio ? 'Pause' : 'Play'}
@@ -865,12 +937,12 @@ export function AsciiTabReader({
             <Ionicons
               name={isAutoScrolling ? 'pause' : 'play'}
               size={14}
-              color={isAutoScrolling ? '#0B0E14' : palette.accent}
+              color={isAutoScrolling ? palette.onAccent : palette.accent}
             />
             <Text
               style={[
                 styles.playButtonText,
-                { color: isAutoScrolling ? '#0B0E14' : palette.accent },
+                { color: isAutoScrolling ? palette.onAccent : palette.accent },
               ]}
             >
               {isAutoScrolling ? 'Stop' : 'Scroll'}
@@ -933,7 +1005,7 @@ export function AsciiTabReader({
                 styles.toolIconBtn,
                 {
                   borderColor: keepAwake ? palette.accentAlt : palette.border,
-                  backgroundColor: keepAwake ? 'rgba(74, 222, 128, 0.14)' : 'transparent',
+                  backgroundColor: keepAwake ? palette.accentAltSoft : 'transparent',
                 },
               ]}
               accessibilityRole="button"
