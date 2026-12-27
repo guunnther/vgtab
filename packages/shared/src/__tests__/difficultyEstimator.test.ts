@@ -79,7 +79,7 @@ describe('estimateAsciiDifficulty', () => {
 
     const details = estimateAsciiDifficultyDetails(mandolin);
     expect(details).not.toBeNull();
-    expect(details!.version).toBe(2);
+    expect(details!.version).toBe(3);
     expect(details!.score).toBeGreaterThan(1.5);
     expect(details!.techniqueRatio).toBeGreaterThan(0);
   });

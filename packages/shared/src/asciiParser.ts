@@ -24,7 +24,7 @@ const QUIET_CHAR_REGEX = /^[-\s]$/;
  * Characters that belong to a technique connector between frets (hammer-on,
  * pull-off, bend, slide, harmonic bracket).
  */
-const TECHNIQUE_CHAR_REGEX = /^[hpbrs/\\~<>()^]$/;
+const TECHNIQUE_CHAR_REGEX = /^[hpbrstHPBRST/\\~<>()^[\]]$/;
 
 const DIGIT_REGEX = /^\d$/;
 
@@ -129,8 +129,26 @@ function stripLeadingAndTrailingBarlines(bodies: string[]): {
   hadTrailingBar: boolean;
 } {
   const trimmedRight = bodies.map((b) => b.replace(/\s+$/, ''));
-  const maxLen = Math.max(...trimmedRight.map((b) => b.length), 0);
-  const padded = trimmedRight.map((b) => b.padEnd(maxLen, '-'));
+  // Strip short inline trailing comments (e.g. " | (x2)", " | x3") past the last consensus barline
+  const lastPipeIndices = trimmedRight.map((b) => b.lastIndexOf('|'));
+  const nonNegPipes = lastPipeIndices.filter((idx) => idx >= 0);
+  let normalizedRows = trimmedRight;
+  if (nonNegPipes.length >= Math.max(2, Math.ceil(trimmedRight.length * 0.75))) {
+    const modePipe = nonNegPipes.sort((a, b) => b - a)[Math.floor(nonNegPipes.length / 2)];
+    const hasTrailingComment = trimmedRight.some((row) => {
+      if (row.length <= modePipe + 1) return false;
+      const tail = row.slice(modePipe + 1).trim();
+      return tail.length > 0 && !/^[-\d|]+$/.test(tail);
+    });
+    if (hasTrailingComment) {
+      normalizedRows = trimmedRight.map((row) =>
+        row.length > modePipe + 1 && row[modePipe] === '|' ? row.slice(0, modePipe + 1) : row,
+      );
+    }
+  }
+
+  const maxLen = Math.max(...normalizedRows.map((b) => b.length), 0);
+  const padded = normalizedRows.map((b) => b.padEnd(maxLen, '-'));
 
   let end = maxLen;
   while (end > 0 && padded.every((row) => row[end - 1] === '|')) {
@@ -285,10 +303,11 @@ export function parseAsciiTab(raw: string): TabBlock[] {
         const groupSizes: number[] = [];
         if (runLength >= 6 && runLength % 6 === 0) {
           for (let offset = 0; offset < runLength; offset += 6) groupSizes.push(6);
+        } else if (runLength >= 8 && runLength % 4 === 0) {
+          // Prefer stacked 4-string staves (e.g. mandolin/bass) before treating 8 lines as 8-string
+          for (let offset = 0; offset < runLength; offset += 4) groupSizes.push(4);
         } else if (runLength >= 4 && runLength <= 8) {
           groupSizes.push(runLength);
-        } else if (runLength >= 8 && runLength % 4 === 0) {
-          for (let offset = 0; offset < runLength; offset += 4) groupSizes.push(4);
         }
 
         if (groupSizes.length > 0) {

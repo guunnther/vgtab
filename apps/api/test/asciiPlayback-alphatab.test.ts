@@ -173,4 +173,66 @@ describe('alphaTab round-trip for compiled ASCII fixtures', () => {
     expect(lastAnchor.progress).toBe(1);
     expect(lastAnchor.col).toBeLessThan(20);
   });
+
+  it('preserves staggered notes, avoids bend double-pluck, preserves chord effects, and matches tuning lengths', () => {
+    // 1. Staggered note at col+1 next to a 2-digit fret on another string must NOT be skipped
+    const staggered = [
+      'e|-12--14--|',
+      'B|--5---7--|',
+      'G|---------|',
+      'D|---------|',
+      'A|---------|',
+      'E|---------|',
+    ].join('\n');
+    const cStag = compileAsciiToAlphaTex(staggered, { title: 'Staggered' });
+    expect(cStag.alphaTex).toContain('5.2');
+    expect(cStag.alphaTex).toContain('7.2');
+
+    // 2. Bend-release 7b9r7 must emit ONLY ONE NoteOn (not extra 9 and 7 plucks)
+    const bend = [
+      'e|---7b9r7---|',
+      'B|-----------|',
+      'G|-----------|',
+      'D|-----------|',
+      'A|-----------|',
+      'E|-----------|',
+    ].join('\n');
+    const cBend = compileAsciiToAlphaTex(bend, { title: 'Bend Release' });
+    const imp = new alphaTab.importer.AlphaTexImporter();
+    const settings = new alphaTab.Settings();
+    imp.initFromString(cBend.alphaTex!, settings);
+    const score = imp.readScore();
+    const midiFile = new alphaTab.midi.MidiFile();
+    new alphaTab.midi.MidiFileGenerator(score, settings, new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile)).generate();
+    const bendNoteOns = midiFile.events.filter((e) => e.type === alphaTab.midi.MidiEventType.NoteOn);
+    expect(bendNoteOns.length).toBe(1);
+
+    // 3. Harmonic chord stack must preserve {nh} on chord notes
+    const harmChord = [
+      'e|---<12>---|',
+      'B|---<12>---|',
+      'G|---<12>---|',
+      'D|----------|',
+      'A|----------|',
+      'E|----------|',
+    ].join('\n');
+    const cHarm = compileAsciiToAlphaTex(harmChord, { title: 'Harmonic Chord' });
+    expect(cHarm.alphaTex).toContain('12.1{nh}');
+    expect(cHarm.alphaTex).toContain('12.2{nh}');
+    const imp2 = new alphaTab.importer.AlphaTexImporter();
+    imp2.initFromString(cHarm.alphaTex!, new alphaTab.Settings());
+    expect(imp2.readScore().masterBars.length).toBe(1);
+
+    // 4. Mandolin 4-string tuning detection
+    const mandolin = [
+      'Arr. MandolinWild',
+      'e|-0--2--3--5-|',
+      'B|------------|',
+      'G|------------|',
+      'D|------------|',
+    ].join('\n');
+    const cMand = compileAsciiToAlphaTex(mandolin, { title: 'Mandolin' });
+    expect(cMand.tuning).toEqual(['E5', 'A4', 'D4', 'G3']);
+    expect(cMand.tuning.length).toBe(4);
+  });
 });

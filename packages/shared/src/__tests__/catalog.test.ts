@@ -73,5 +73,23 @@ describe('catalog and fuzzy discovery helpers', () => {
         rpg,
       ),
     ).toBe(true);
+
+    // Regression: substring 'ori' must NOT tag Corridors/Story/Original/Memories as Indie
+    const indie = getGenreById('indie')!;
+    expect(
+      matchesGenre({ game: 'Chrono Trigger', songTitle: 'Corridors of Time' }, indie),
+    ).toBe(false);
+    expect(
+      matchesGenre({ game: 'Cave Story', songTitle: 'Original Theme' }, indie),
+    ).toBe(true);
+    expect(
+      matchesGenre({ game: 'Final Fantasy X', songTitle: 'Memories of Light' }, indie),
+    ).toBe(false);
+
+    // Smart-quoted game titles must normalize cleanly
+    const horror = getGenreById('horror-gothic')!;
+    expect(
+      matchesGenre({ game: 'Luigi’s Mansion', songTitle: 'Main Theme' }, horror),
+    ).toBe(true);
   });
 });

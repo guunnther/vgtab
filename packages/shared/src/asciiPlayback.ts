@@ -115,7 +115,11 @@ const DROP_D_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'D2'];
 const HALF_STEP_DOWN_TUNING = ['Eb4', 'Bb3', 'Gb3', 'Db3', 'Ab2', 'Eb2'];
 const D_STANDARD_TUNING = ['D4', 'A3', 'F3', 'C3', 'G2', 'D2'];
 const STANDARD_4_BASS_TUNING = ['G2', 'D2', 'A1', 'E1'];
+const STANDARD_4_MANDOLIN_TUNING = ['E5', 'A4', 'D4', 'G3'];
+const STANDARD_4_UKULELE_TUNING = ['A4', 'E4', 'C4', 'G4'];
+const STANDARD_5_BASS_TUNING = ['G2', 'D2', 'A1', 'E1', 'B0'];
 const STANDARD_7_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'E2', 'B1'];
+const STANDARD_8_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'E2', 'B1', 'F#1'];
 
 /**
  * Extract BPM tempo, capo fret, and guitar tuning from ASCII tab headers.
@@ -151,13 +155,19 @@ export function extractPlaybackMetadata(
     }
   }
 
-  // 3. Tuning
+  // 3. Tuning (always guarantee tuning.length === stringCount)
   const lower = combinedHeader.toLowerCase();
   let tuning: string[];
   if (stringCount === 4) {
-    tuning = [...STANDARD_4_BASS_TUNING];
+    if (/mandolin/i.test(lower)) tuning = [...STANDARD_4_MANDOLIN_TUNING];
+    else if (/ukulele|uke\b/i.test(lower)) tuning = [...STANDARD_4_UKULELE_TUNING];
+    else tuning = [...STANDARD_4_BASS_TUNING];
+  } else if (stringCount === 5) {
+    tuning = [...STANDARD_5_BASS_TUNING];
   } else if (stringCount === 7) {
     tuning = [...STANDARD_7_TUNING];
+  } else if (stringCount === 8) {
+    tuning = [...STANDARD_8_TUNING];
   } else if (/drop\s*d\b|d\s*a\s*d\s*g\s*b\s*e/i.test(lower)) {
     tuning = [...DROP_D_TUNING];
   } else if (/eb\s*standard|half[\s-]*step\s*down|d#\s*standard/i.test(lower)) {
@@ -167,6 +177,9 @@ export function extractPlaybackMetadata(
   } else {
     tuning = [...STANDARD_6_TUNING];
   }
+
+  while (tuning.length < stringCount) tuning.push('E2');
+  if (tuning.length > stringCount) tuning = tuning.slice(0, stringCount);
 
   return { bpm, capo, tuning };
 }
@@ -321,7 +334,7 @@ function detectTechnique(
   startCol: number,
   endCol: number,
   fret: number,
-): { technique: PlaybackTechnique; bendValue?: number; letRing?: boolean } {
+): { technique: PlaybackTechnique; bendValue?: number; letRing?: boolean; skipEndCol?: number } {
   const before = startCol > 0 ? row[startCol - 1] ?? '' : '';
   const before2 = startCol > 1 ? row[startCol - 2] ?? '' : '';
   const after = row[endCol] ?? '';
@@ -343,16 +356,18 @@ function detectTechnique(
   }
 
   // Bend & optional target / release: `7b9r7`, `7b9`, `7b`
+  // Return `skipEndCol` so consumed target/release digits are never re-plucked as separate notes!
   if (after === 'b' || after === 'B') {
     const targetMatch = afterRest.match(/^[bB](\d{1,2})(r\d{1,2})?/i);
     if (targetMatch) {
       const targetFret = Number(targetMatch[1]);
       const diff = Number.isFinite(targetFret) ? targetFret - fret : 2;
       const bendValue = Math.max(1, Math.min(8, Math.abs(diff) * 2 || 4));
+      const skipEndCol = endCol + targetMatch[0].length;
       if (targetMatch[2]) {
-        return { technique: 'bend_release', bendValue, letRing };
+        return { technique: 'bend_release', bendValue, letRing, skipEndCol };
       }
-      return { technique: 'bend', bendValue, letRing };
+      return { technique: 'bend', bendValue, letRing, skipEndCol };
     }
     return { technique: 'bend', bendValue: 4, letRing };
   }
@@ -378,11 +393,11 @@ function extractRawMeasureEvents(
   if (numStrings === 0 || width === 0) return { rawEvents: [], width: 0 };
 
   const rawEvents: RawMeasureEvent[] = [];
-  let col = 0;
+  // Per-string skip watermark so bend target/release digits (`7b9r7`) are not re-plucked
+  const skipUntilCol = new Array<number>(numStrings).fill(0);
 
-  while (col < width) {
+  for (let col = 0; col < width; col += 1) {
     const notes: PlaybackNote[] = [];
-    let maxStep = 1;
     const globalCol = measureOffsetCols + col;
     const isPalmMuted = isColumnInSpans(globalCol, annotations.palmMute);
     const isLetRingSpan = isColumnInSpans(globalCol, annotations.letRing);
@@ -390,6 +405,7 @@ function extractRawMeasureEvents(
     const isPhSpan = isColumnInSpans(globalCol, annotations.pinchHarmonic);
 
     for (let s = 0; s < numStrings; s++) {
+      if (col < skipUntilCol[s]) continue;
       const row = measure[s] ?? '';
       const ch = row[col] ?? '-';
 
@@ -417,6 +433,9 @@ function extractRawMeasureEvents(
         const fret = Number(row.slice(col, end));
         if (Number.isFinite(fret) && fret >= 0 && fret <= 24) {
           const detected = detectTechnique(row, col, end, fret);
+          if (detected.skipEndCol && detected.skipEndCol > skipUntilCol[s]) {
+            skipUntilCol[s] = detected.skipEndCol;
+          }
           const technique =
             detected.technique === 'normal' && isNhSpan
               ? 'harmonic'
@@ -432,7 +451,6 @@ function extractRawMeasureEvents(
             palmMute: isPalmMuted || undefined,
             letRing: detected.letRing || isLetRingSpan || undefined,
           });
-          if (end - col > maxStep) maxStep = end - col;
         }
       }
     }
@@ -440,7 +458,6 @@ function extractRawMeasureEvents(
     if (notes.length > 0) {
       rawEvents.push({ columnIndex: col, notes });
     }
-    col += maxStep;
   }
 
   return { rawEvents, width };
@@ -666,10 +683,8 @@ function formatEventToken(ev: PlaybackEvent): string {
   if (ev.notes.length === 1) {
     return `${durPrefix} ${formatNoteToken(ev.notes[0])}${dotSuffix}`;
   }
-  // Chord group :dur (note.string note.string ...){d?}
-  const inside = ev.notes
-    .map((n) => (n.technique === 'dead' ? `x.${n.alphaString}` : `${n.fret}.${n.alphaString}`))
-    .join(' ');
+  // Chord group :dur (note.string{effects} note.string{effects} ...){d?}
+  const inside = ev.notes.map((n) => formatNoteToken(n)).join(' ');
   return `${durPrefix} (${inside})${dotSuffix}`;
 }
 

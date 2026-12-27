@@ -4,7 +4,7 @@ import { parseAsciiTab } from './asciiParser';
  * Increment whenever scoring weights or parsing logic change so cached
  * estimated ratings automatically recompute (community ratings are never touched).
  */
-export const DIFFICULTY_ESTIMATOR_VERSION = 2;
+export const DIFFICULTY_ESTIMATOR_VERSION = 3;
 
 export interface DifficultyEstimateDetails {
   /** Estimated difficulty on a 1.0–5.0 scale rounded to 0.1 */
@@ -55,12 +55,10 @@ function analyzeMeasure(measure: string[]): {
   }
 
   const columns: ColumnAnalysis[] = [];
-  let col = 0;
-  while (col < width) {
+  for (let col = 0; col < width; col += 1) {
     const frettedFrets: number[] = [];
     let hasOpen = false;
     let noteCount = 0;
-    let maxTokenLen = 1;
 
     for (let s = 0; s < numStrings; s++) {
       const row = measure[s];
@@ -78,7 +76,6 @@ function analyzeMeasure(measure: string[]): {
           noteCount += 1;
           if (fret === 0) hasOpen = true;
           else frettedFrets.push(fret);
-          if (end - col > maxTokenLen) maxTokenLen = end - col;
         }
       }
     }
@@ -86,7 +83,6 @@ function analyzeMeasure(measure: string[]): {
     if (noteCount > 0) {
       columns.push({ frettedFrets, hasOpen, noteCount });
     }
-    col += maxTokenLen;
   }
 
   return { columns, techniqueHits, deadHits, width };
@@ -199,29 +195,29 @@ export function estimateAsciiDifficultyDetails(
     ),
   );
   const charDensityScore = clamp01((avgDensityPerChar - 0.08) / 0.34);
-  const polyphonyScore = clamp01(chordRatio * 1.25 + richChordRatio * 0.7);
+  const polyphonyScore = clamp01(chordRatio * 1.0 + richChordRatio * 0.55);
   const stretchScore = clamp01(Math.max(p90Stretch / 4.5, maxStretch / 6));
   const shiftScore = clamp01(largeShiftRatio * 2.4);
-  const techScore = clamp01(techniqueRatio * 2.2 + deadRatio * 0.35);
+  const techScore = clamp01(techniqueRatio * 2.4 + deadRatio * 0.35);
   const upperNeckScore = clamp01(highFretRatio * 2.0);
 
   // Distinct difficulty archetypes:
   //  1) Fingerstyle / chord-melody complexity (polyphony + wide stretches)
   //  2) Technical lead / shred complexity (speed + techniques + upper neck + shifts)
   const fingerstylePeak =
-    polyphonyScore * 0.55 + stretchScore * 0.35 + densityScore * 0.1;
+    polyphonyScore * 0.5 + stretchScore * 0.4 + densityScore * 0.1;
   const leadPeak =
-    techScore * 0.4 + upperNeckScore * 0.25 + shiftScore * 0.25 + densityScore * 0.1;
+    techScore * 0.35 + upperNeckScore * 0.25 + shiftScore * 0.2 + densityScore * 0.2;
   const peakStyleScore = Math.max(fingerstylePeak, leadPeak);
 
   const composite =
-    densityScore * 0.18 +
+    densityScore * 0.22 +
     charDensityScore * 0.1 +
-    peakStyleScore * 0.46 +
-    polyphonyScore * 0.08 +
-    stretchScore * 0.08 +
+    peakStyleScore * 0.44 +
+    polyphonyScore * 0.06 +
+    stretchScore * 0.07 +
     shiftScore * 0.05 +
-    techScore * 0.05;
+    techScore * 0.06;
 
   // Slightly convex curve (power 0.88) spreads intermediate/advanced tabs cleanly into 2.5–4.9
   const curved = Math.pow(clamp01(composite), 0.88);

@@ -43,7 +43,9 @@ describe('ratings helpers', () => {
 
     expect(getDifficultyLabel(1.0)).toBe('Very Easy');
     expect(getDifficultyLabel(2.0)).toBe('Easy');
+    expect(getDifficultyLabel(2.4)).toBe('Easy');
     expect(getDifficultyLabel(3.0)).toBe('Intermediate');
+    expect(getDifficultyLabel(3.5)).toBe('Intermediate');
     expect(getDifficultyLabel(4.0)).toBe('Advanced');
     expect(getDifficultyLabel(5.0)).toBe('Expert');
     expect(getDifficultyLabel(null)).toBe('Unrated');

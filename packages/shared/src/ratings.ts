@@ -110,10 +110,11 @@ export function getDifficultyTier(
 export function getDifficultyLabel(difficulty: number | null | undefined): string {
   const tier = getDifficultyTier(difficulty);
   if (!tier || difficulty === null || difficulty === undefined) return 'Unrated';
-  if (difficulty <= 1.25) return 'Very Easy';
-  if (difficulty < 2.25) return 'Easy';
-  if (difficulty < 3.25) return 'Intermediate';
-  if (difficulty < 4.25) return 'Advanced';
+  // Aligned strictly with getDifficultyTier() boundaries (2.5 / 3.75) so badge colors never contradict labels
+  if (difficulty < 1.5) return 'Very Easy';
+  if (difficulty < 2.5) return 'Easy';
+  if (difficulty < 3.75) return 'Intermediate';
+  if (difficulty < 4.5) return 'Advanced';
   return 'Expert';
 }
 
@@ -145,9 +146,15 @@ export function sortTabs<T extends Pick<TabSummary, 'difficulty' | 'qualityRatin
       if (aNull && bNull) return 0;
       if (aNull) return 1;
       if (bNull) return -1;
-      return sort === 'difficulty_asc'
-        ? a.difficulty! - b.difficulty!
-        : b.difficulty! - a.difficulty!;
+      const diffCmp =
+        sort === 'difficulty_asc'
+          ? a.difficulty! - b.difficulty!
+          : b.difficulty! - a.difficulty!;
+      if (diffCmp !== 0) return diffCmp;
+      // Tie-break by quality rating descending (nulls last)
+      const aq = a.qualityRating ?? -1;
+      const bq = b.qualityRating ?? -1;
+      return bq - aq;
     }
 
     if (sort === 'quality_desc') {
@@ -156,7 +163,11 @@ export function sortTabs<T extends Pick<TabSummary, 'difficulty' | 'qualityRatin
       if (aNull && bNull) return 0;
       if (aNull) return 1;
       if (bNull) return -1;
-      return b.qualityRating! - a.qualityRating!;
+      const qCmp = b.qualityRating! - a.qualityRating!;
+      if (qCmp !== 0) return qCmp;
+      const ad = a.difficulty ?? 99;
+      const bd = b.difficulty ?? 99;
+      return ad - bd;
     }
 
     return 0;

@@ -157,7 +157,7 @@ describe('CatalogIndexer & SQLite catalog queries', () => {
 
     const estRow = db.getTab('gametabs:est-tab', true)!.tab;
     expect(estRow.difficultyEstimated).toBe(true);
-    expect(estRow.estimatorVersion).toBe(2);
+    expect(estRow.estimatorVersion).toBe(3);
     expect(estRow.difficulty).not.toBe(1.5);
 
     const commRow = db.getTab('gametabs:comm-tab', true)!.tab;

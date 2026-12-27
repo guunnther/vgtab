@@ -92,7 +92,7 @@ export const GENRE_CATALOG: readonly GenreDefinition[] = [
     icon: 'sparkles-outline',
     accentColor: '#F59E0B',
     description: 'Epics, town themes & battle anthems',
-    keywords: ['final fantasy', 'chrono', 'pokemon', 'pokémon', 'kingdom hearts', 'persona', 'dragon quest', 'earthbound', 'mother', 'fire emblem', 'baten kaitos', 'xenoblade', 'xenogears', 'tales of', 'suikoden', 'octopath', 'nier', 'undertale', 'deltarune', 'skyrim', 'elder scrolls', 'dark souls', 'elden ring', 'golden sun', 'star ocean', 'lufia', 'breath of fire', 'mana', 'paper mario', 'mario rpg', 'witcher', 'baldur'],
+    keywords: ['final fantasy', 'chrono', 'pokemon', 'kingdom hearts', 'persona', 'dragon quest', 'earthbound', 'mother 1', 'mother 2', 'mother 3', 'fire emblem', 'baten kaitos', 'xenoblade', 'xenogears', 'tales of', 'suikoden', 'octopath', 'nier', 'undertale', 'deltarune', 'skyrim', 'elder scrolls', 'dark souls', 'elden ring', 'golden sun', 'star ocean', 'lufia', 'breath of fire', 'secret of mana', 'trials of mana', 'legend of mana', 'seiken densetsu', 'paper mario', 'mario rpg', 'witcher', 'baldur'],
   },
   {
     id: 'action-adventure',
@@ -140,7 +140,7 @@ export const GENRE_CATALOG: readonly GenreDefinition[] = [
     icon: 'heart-outline',
     accentColor: '#F43F5E',
     description: 'Undertale, Hollow Knight & Celeste',
-    keywords: ['undertale', 'deltarune', 'hollow knight', 'celeste', 'stardew', 'shovel knight', 'cuphead', 'hades', 'ori', 'cave story', 'touhou', 'bastion', 'transistor', 'omori', 'outer wilds', 'minecraft', 'terraria'],
+    keywords: ['undertale', 'deltarune', 'hollow knight', 'celeste', 'stardew', 'shovel knight', 'cuphead', 'hades', 'ori and the', 'cave story', 'touhou', 'bastion', 'transistor', 'omori', 'outer wilds', 'minecraft', 'terraria'],
   },
   {
     id: 'arcade',
@@ -183,12 +183,29 @@ export function getGenreById(id: string): GenreDefinition | undefined {
   return GENRE_CATALOG.find((g) => g.id === id);
 }
 
+function normalizeForMatch(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’‘`´]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function matchesWordKeyword(normalizedHaystack: string, keyword: string): boolean {
+  const normKw = normalizeForMatch(keyword);
+  if (!normKw) return false;
+  const escaped = normKw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(normalizedHaystack);
+}
+
 export function matchesSeries(tab: Pick<TabSummary, 'game' | 'songTitle'>, series: SeriesDefinition): boolean {
-  const hay = `${tab.game} ${tab.songTitle}`.toLowerCase();
-  return series.keywords.some((kw) => hay.includes(kw));
+  const hay = normalizeForMatch(`${tab.game} ${tab.songTitle}`);
+  return series.keywords.some((kw) => matchesWordKeyword(hay, kw));
 }
 
 export function matchesGenre(tab: Pick<TabSummary, 'game' | 'songTitle'>, genre: GenreDefinition): boolean {
-  const hay = `${tab.game} ${tab.songTitle}`.toLowerCase();
-  return genre.keywords.some((kw) => hay.includes(kw));
+  const hay = normalizeForMatch(`${tab.game} ${tab.songTitle}`);
+  return genre.keywords.some((kw) => matchesWordKeyword(hay, kw));
 }
