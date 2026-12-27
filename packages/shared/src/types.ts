@@ -50,6 +50,12 @@ export interface ConsoleSummary {
   count: number;
 }
 
+export interface DiscoveryCountsResponse {
+  series: Record<string, number>;
+  genres: Record<string, number>;
+  consoles: Record<string, number>;
+}
+
 export interface TabsSearchResponse {
   tabs: TabSummary[];
   total: number;

@@ -19,9 +19,9 @@ import {
   calculateMaxCharsPerLine,
   compileAsciiToAlphaTex,
   formatStaffBlock,
+  interpolateAnchorCol,
   parseAsciiTab,
   reflowStaffWithRanges,
-  type BarCursorAnchor,
   type PlaybackFeel,
   type ReflowChunkMeasureRange,
 } from '@vgtab/shared';
@@ -57,19 +57,7 @@ function formatMs(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function interpolateAnchorCol(anchors: BarCursorAnchor[], progress: number): number {
-  if (anchors.length === 0) return 0;
-  if (progress <= anchors[0].progress) return anchors[0].col;
-  for (let i = 1; i < anchors.length; i++) {
-    const prev = anchors[i - 1];
-    const curr = anchors[i];
-    if (progress <= curr.progress) {
-      const span = Math.max(0.0001, curr.progress - prev.progress);
-      return prev.col + ((progress - prev.progress) / span) * (curr.col - prev.col);
-    }
-  }
-  return anchors[anchors.length - 1].col;
-}
+export { interpolateAnchorCol };
 
 interface StaffChunkCardProps {
   chunkKey: string;

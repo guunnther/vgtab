@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
   ConsoleSummary,
   DifficultyTier,
+  DiscoveryCountsResponse,
   GamesListResponse,
   SyncStatusResponse,
   TabSortOption,
@@ -255,4 +256,17 @@ export async function fetchConsoles(): Promise<ConsoleSummary[]> {
   if (!res.ok) return [];
   const data = (await res.json()) as { consoles: ConsoleSummary[] };
   return data.consoles;
+}
+
+export async function fetchDiscoveryCounts(): Promise<DiscoveryCountsResponse> {
+  if (isStandaloneMode()) {
+    return localMobileBackend.getDiscoveryCounts();
+  }
+
+  const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+  const res = await fetch(`${base}/api/discovery/counts`);
+  if (!res.ok) {
+    throw new Error(`API error (${res.status}) while loading discovery counts`);
+  }
+  return (await res.json()) as DiscoveryCountsResponse;
 }

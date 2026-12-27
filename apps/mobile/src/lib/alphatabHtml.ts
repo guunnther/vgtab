@@ -5,6 +5,10 @@
  * `AlphaSynthScriptProcessorOutput` + `MidiFileGenerator` so audio synthesis
  * works 100% offline inside Android `file://` WebViews where `blob:` Web Workers
  * and `AudioWorklet` are blocked by Chromium security policy.
+ *
+ * NOTE: Asset URLs currently point at Android's `file:///android_asset/alphatab/`.
+ * iOS native builds would require copying assets into the Xcode bundle and
+ * resolving their path via `Platform.OS === 'ios'`.
  */
 export function buildAlphaTabHtml(
   isDarkMode: boolean,

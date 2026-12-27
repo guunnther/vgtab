@@ -1,5 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,12 +24,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   CONSOLE_CATALOG,
-  GENRE_CATALOG,
-  SERIES_CATALOG,
   getGenreById,
   getSeriesById,
-  matchesGenre,
-  matchesSeries,
   sortTabs,
   type DifficultyTier,
   type TabSortOption,
@@ -41,6 +42,7 @@ import { useLibrary } from '@/context/LibraryContext';
 import {
   clearCacheAndResync,
   fetchConsoles,
+  fetchDiscoveryCounts,
   fetchSyncStatus,
   fetchTabs,
   getApiBaseUrl,
@@ -74,6 +76,8 @@ const SORT_LABELS: Record<string, TabSortOption> = {
   'Top Rated': 'quality_desc',
 };
 
+const PAGE_SIZE = 60;
+
 export default function BrowseScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -90,7 +94,6 @@ export default function BrowseScreen() {
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
   const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [visibleLimit, setVisibleLimit] = useState(60);
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [serverUrlDraft, setServerUrlDraft] = useState(getApiBaseUrl());
   const [apiReady, setApiReady] = useState(false);
@@ -111,25 +114,6 @@ export default function BrowseScreen() {
     const timer = setTimeout(() => setDebouncedQuery(queryInput), 280);
     return () => clearTimeout(timer);
   }, [queryInput]);
-
-  // Typing a search query automatically switches to the results list
-  useEffect(() => {
-    if (debouncedQuery.trim() && viewMode !== 'all') {
-      setViewMode('all');
-    }
-  }, [debouncedQuery, viewMode]);
-
-  useEffect(() => {
-    setVisibleLimit(60);
-  }, [
-    debouncedQuery,
-    selectedConsole,
-    selectedFormat,
-    selectedDifficulty,
-    selectedSortLabel,
-    selectedSeriesId,
-    selectedGenreId,
-  ]);
 
   const selectedSort = SORT_LABELS[selectedSortLabel] ?? 'default';
 
@@ -154,17 +138,27 @@ export default function BrowseScreen() {
       prevTotalRef.current = syncStatus.totalIndexed;
       queryClient.invalidateQueries({ queryKey: ['tabs'] });
       queryClient.invalidateQueries({ queryKey: ['consoles'] });
+      queryClient.invalidateQueries({ queryKey: ['discovery-counts'] });
     }
   }, [syncStatus, queryClient]);
 
-  // Lightweight unfiltered sample for instant Series / Genre cached counts
-  const { data: summaryCatalog } = useQuery({
-    queryKey: ['tabs-count-sample', syncStatus?.totalIndexed ?? 0],
-    queryFn: () => fetchTabs({ limit: 200 }),
+  // Exact Series / Genre counts computed across the entire cached catalog
+  const { data: discoveryCounts } = useQuery({
+    queryKey: ['discovery-counts', syncStatus?.totalIndexed ?? 0],
+    queryFn: fetchDiscoveryCounts,
     enabled: apiReady && (viewMode === 'series' || viewMode === 'genres'),
   });
 
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
+  const {
+    data: infiniteData,
+    isLoading,
+    isFetching,
+    isFetchingNextPage,
+    hasNextPage,
+    fetchNextPage,
+    error,
+    refetch,
+  } = useInfiniteQuery({
     queryKey: [
       'tabs',
       debouncedQuery,
@@ -174,10 +168,10 @@ export default function BrowseScreen() {
       selectedSort,
       selectedSeriesId,
       selectedGenreId,
-      visibleLimit,
     ],
     enabled: apiReady,
-    queryFn: () =>
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       fetchTabs({
         q: debouncedQuery,
         console: selectedConsole,
@@ -186,9 +180,31 @@ export default function BrowseScreen() {
         genre: selectedGenreId ?? undefined,
         difficulty: selectedDifficulty,
         sort: selectedSort,
-        limit: visibleLimit,
+        limit: PAGE_SIZE,
+        offset: pageParam,
       }),
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.hasMore) return undefined;
+      return allPages.reduce((acc, p) => acc + p.tabs.length, 0);
+    },
   });
+
+  const allTabs = useMemo(() => {
+    if (!infiniteData?.pages) return [];
+    const seen = new Set<string>();
+    const out: TabsSearchResponse['tabs'] = [];
+    for (const page of infiniteData.pages) {
+      for (const tab of page.tabs) {
+        if (seen.has(tab.id)) continue;
+        seen.add(tab.id);
+        out.push(tab);
+      }
+    }
+    return out;
+  }, [infiniteData]);
+
+  const totalTabs = infiniteData?.pages?.[0]?.total ?? allTabs.length;
+  const pageWarnings = infiniteData?.pages?.[0]?.warnings ?? [];
 
   // Polite background rating queue: when searching or sorting by difficulty,
   // fetch & estimate up to 15 unrated visible ASCII tabs (<= 1 req/sec, cached forever)
@@ -202,9 +218,9 @@ export default function BrowseScreen() {
       Boolean(selectedGenreId) ||
       selectedConsole !== 'All');
   const ratingKey = `${debouncedQuery}|${selectedConsole}|${selectedSeriesId ?? ''}|${selectedGenreId ?? ''}|${selectedSort}`;
-  const tabsRef = useRef(data?.tabs ?? []);
-  tabsRef.current = data?.tabs ?? [];
-  const dataCount = data?.tabs?.length ?? 0;
+  const tabsRef = useRef(allTabs);
+  tabsRef.current = allTabs;
+  const dataCount = allTabs.length;
 
   useEffect(() => {
     if (!apiReady || !shouldAutoRate || dataCount === 0) {
@@ -218,30 +234,35 @@ export default function BrowseScreen() {
         signal: controller.signal,
         onProgress: setRatingProgress,
         onTabRated: (ratedTab) => {
-          // Patch React Query cache in-place so zero redundant search HTTP requests fire!
-          queryClient.setQueriesData<TabsSearchResponse>(
+          // Patch React Query infinite cache in-place so zero redundant search HTTP requests fire!
+          queryClient.setQueriesData<InfiniteData<TabsSearchResponse>>(
             { queryKey: ['tabs'] },
             (old) => {
-              if (!old) return old;
-              let changed = false;
-              const nextTabs = old.tabs.map((t) => {
-                if (t.id !== ratedTab.id) return t;
-                changed = true;
-                return {
-                  ...t,
-                  difficulty: ratedTab.difficulty,
-                  difficultyEstimated: ratedTab.difficultyEstimated,
-                  estimatorVersion: ratedTab.estimatorVersion,
-                  qualityRating: ratedTab.qualityRating ?? t.qualityRating,
-                  hasContent: true,
-                };
+              if (!old?.pages) return old;
+              let anyChanged = false;
+              const nextPages = old.pages.map((page) => {
+                let pageChanged = false;
+                const nextTabs = page.tabs.map((t) => {
+                  if (t.id !== ratedTab.id) return t;
+                  pageChanged = true;
+                  anyChanged = true;
+                  return {
+                    ...t,
+                    difficulty: ratedTab.difficulty,
+                    difficultyEstimated: ratedTab.difficultyEstimated,
+                    estimatorVersion: ratedTab.estimatorVersion,
+                    qualityRating: ratedTab.qualityRating ?? t.qualityRating,
+                    hasContent: true,
+                  };
+                });
+                if (!pageChanged) return page;
+                const sorted =
+                  selectedSort !== 'default'
+                    ? sortTabs(nextTabs, selectedSort)
+                    : nextTabs;
+                return { ...page, tabs: sorted };
               });
-              if (!changed) return old;
-              const sortedTabs =
-                selectedSort !== 'default'
-                  ? sortTabs(nextTabs, selectedSort)
-                  : nextTabs;
-              return { ...old, tabs: sortedTabs };
+              return anyChanged ? { ...old, pages: nextPages } : old;
             },
           );
         },
@@ -301,23 +322,8 @@ export default function BrowseScreen() {
     return ['All', ...CONSOLE_CATALOG.map((c) => c.name)];
   }, []);
 
-  const seriesCounts = useMemo(() => {
-    const out: Record<string, number> = {};
-    const sample = summaryCatalog?.tabs ?? [];
-    for (const s of SERIES_CATALOG) {
-      out[s.id] = sample.filter((t) => matchesSeries(t, s)).length;
-    }
-    return out;
-  }, [summaryCatalog]);
-
-  const genreCounts = useMemo(() => {
-    const out: Record<string, number> = {};
-    const sample = summaryCatalog?.tabs ?? [];
-    for (const g of GENRE_CATALOG) {
-      out[g.id] = sample.filter((t) => matchesGenre(t, g)).length;
-    }
-    return out;
-  }, [summaryCatalog]);
+  const seriesCounts = discoveryCounts?.series ?? {};
+  const genreCounts = discoveryCounts?.genres ?? {};
 
   const activeSeries = selectedSeriesId ? getSeriesById(selectedSeriesId) : undefined;
   const activeGenre = selectedGenreId ? getGenreById(selectedGenreId) : undefined;
@@ -432,7 +438,12 @@ export default function BrowseScreen() {
           <Ionicons name="search-outline" size={18} color={darkPalette.textMuted} />
           <TextInput
             value={queryInput}
-            onChangeText={setQueryInput}
+            onChangeText={(text) => {
+              setQueryInput(text);
+              if (text.trim().length > 0 && viewMode !== 'all') {
+                setViewMode('all');
+              }
+            }}
             placeholder="Search songs, games, or systems (typos OK)…"
             placeholderTextColor={darkPalette.textMuted}
             style={styles.searchInput}
@@ -495,7 +506,7 @@ export default function BrowseScreen() {
                 size={15}
                 color={
                   activeFilterChips.length > 0
-                    ? '#120F0C'
+                    ? darkPalette.onAccent
                     : darkPalette.accent
                 }
               />
@@ -537,11 +548,11 @@ export default function BrowseScreen() {
         ) : null}
 
         {/* Partial source warning banner */}
-        {viewMode === 'all' && data?.warnings?.length ? (
+        {viewMode === 'all' && pageWarnings.length > 0 ? (
           <View style={styles.warningBanner}>
             <Ionicons name="warning-outline" size={15} color={darkPalette.warning} />
             <Text style={styles.warningText} numberOfLines={2}>
-              {data.warnings[0]}
+              {pageWarnings[0]}
             </Text>
           </View>
         ) : null}
@@ -623,7 +634,7 @@ export default function BrowseScreen() {
         ) : (
           <FlatList
             key={`cols-${listCols}`}
-            data={data?.tabs ?? []}
+            data={allTabs}
             numColumns={listCols}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.listContent}
@@ -631,9 +642,9 @@ export default function BrowseScreen() {
             ListHeaderComponent={
               <View style={styles.resultHeaderRow}>
                 <Text style={styles.resultCount}>
-                  {data?.hasMore
-                    ? `Showing ${data.tabs.length} of ${data.total} tabs`
-                    : `${data?.total ?? 0} ${data?.total === 1 ? 'tab' : 'tabs'} found`}
+                  {hasNextPage
+                    ? `Showing ${allTabs.length} of ${totalTabs} tabs`
+                    : `${totalTabs} ${totalTabs === 1 ? 'tab' : 'tabs'} found`}
                 </Text>
                 {ratingProgress.active && ratingProgress.total > 0 ? (
                   <View style={styles.ratingStatusPill}>
@@ -646,14 +657,17 @@ export default function BrowseScreen() {
               </View>
             }
             ListFooterComponent={
-              data?.hasMore ? (
+              hasNextPage ? (
                 <Pressable
-                  onPress={() => setVisibleLimit((prev) => prev + 60)}
-                  style={styles.loadMoreBtn}
+                  onPress={() => void fetchNextPage()}
+                  disabled={isFetchingNextPage}
+                  style={[styles.loadMoreBtn, isFetchingNextPage && { opacity: 0.6 }]}
                   accessibilityRole="button"
                 >
                   <Text style={styles.loadMoreText}>
-                    Load More ({data.total - data.tabs.length} remaining)
+                    {isFetchingNextPage
+                      ? 'Loading more…'
+                      : `Load More (${Math.max(0, totalTabs - allTabs.length)} remaining)`}
                   </Text>
                 </Pressable>
               ) : null
@@ -715,8 +729,12 @@ export default function BrowseScreen() {
         animationType="fade"
         onRequestClose={() => setServerModalOpen(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setServerModalOpen(false)}
+          accessibilityLabel="Close settings modal"
+        >
+          <Pressable style={styles.modalCard} onPress={() => undefined}>
             <Text style={styles.modalTitle}>Backend &amp; Cache Settings</Text>
             <Text style={styles.modalHint}>
               {Platform.OS === 'web'
@@ -769,8 +787,8 @@ export default function BrowseScreen() {
                 <Text style={styles.modalBtnPrimaryText}>Save &amp; Retry</Text>
               </Pressable>
             </View>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     </SafeAreaView>
   );
@@ -881,7 +899,7 @@ const styles = StyleSheet.create({
     color: darkPalette.textMuted,
   },
   segmentTextActive: {
-    color: '#120F0C',
+    color: darkPalette.onAccent,
   },
   filterBarRow: {
     flexDirection: 'row',
@@ -908,7 +926,7 @@ const styles = StyleSheet.create({
     color: darkPalette.accent,
   },
   filterTriggerTextActive: {
-    color: '#120F0C',
+    color: darkPalette.onAccent,
   },
   activeChipsScroll: {
     flexDirection: 'row',
@@ -1117,7 +1135,7 @@ const styles = StyleSheet.create({
   modalBtnPrimaryText: {
     fontSize: 13,
     fontWeight: '800',
-    color: '#120F0C',
+    color: darkPalette.onAccent,
   },
   clearCacheBtn: {
     flexDirection: 'row',

@@ -150,6 +150,10 @@ export function createApp(options: CreateAppOptions = {}) {
     return c.json({ consoles });
   });
 
+  app.get('/api/discovery/counts', (c) => {
+    return c.json(db.getDiscoveryCounts());
+  });
+
   app.get('/api/sync/status', (c) => {
     return c.json(indexer.getStatus());
   });

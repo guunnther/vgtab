@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   DIFFICULTY_ESTIMATOR_VERSION,
+  GENRE_CATALOG,
+  SERIES_CATALOG,
   estimateAsciiDifficulty,
   getDifficultyRangeForTier,
   getGenreById,
@@ -12,6 +14,7 @@ import {
   matchesSeries,
   scoreSearchMatch,
   type DifficultyTier,
+  type DiscoveryCountsResponse,
   type GameSummary,
   type TabSortOption,
   type TabSummary,
@@ -610,6 +613,54 @@ export class TabCacheDB {
         'SELECT console as name, COUNT(*) as count FROM tabs GROUP BY console ORDER BY count DESC, console ASC',
       )
       .all() as Array<{ name: string; count: number }>;
+  }
+
+  /**
+   * Compute exact counts across the full cached catalog for Series, Genres,
+   * and Consoles without ever pulling `raw_content` into memory.
+   */
+  getDiscoveryCounts(): DiscoveryCountsResponse {
+    const series: Record<string, number> = {};
+    const genres: Record<string, number> = {};
+    const consoles: Record<string, number> = {};
+    for (const s of SERIES_CATALOG) series[s.id] = 0;
+    for (const g of GENRE_CATALOG) genres[g.id] = 0;
+
+    const rows = this.db
+      .prepare(
+        'SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url FROM tabs',
+      )
+      .all() as Array<Omit<TabSummaryRow, 'has_raw'>>;
+
+    for (const row of rows) {
+      const consoleKey = row.console;
+      consoles[consoleKey] = (consoles[consoleKey] ?? 0) + 1;
+      const summary: TabSummary = {
+        id: row.id,
+        source: row.source,
+        sourceUrl: row.source_url,
+        game: row.game,
+        console: row.console,
+        songTitle: row.song_title,
+        author: row.author,
+        tuning: row.tuning,
+        format: row.format,
+        difficulty: row.difficulty ?? null,
+        difficultyEstimated: Boolean(row.difficulty_estimated),
+        estimatorVersion: row.estimator_version ?? 0,
+        qualityRating: row.quality_rating ?? null,
+        fileUrl: row.file_url,
+        hasContent: false,
+      };
+      for (const s of SERIES_CATALOG) {
+        if (matchesSeries(summary, s)) series[s.id] += 1;
+      }
+      for (const g of GENRE_CATALOG) {
+        if (matchesGenre(summary, g)) genres[g.id] += 1;
+      }
+    }
+
+    return { series, genres, consoles };
   }
 
   close(): void {

@@ -2,6 +2,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import {
   CONSOLE_CATALOG,
   DIFFICULTY_ESTIMATOR_VERSION,
+  GENRE_CATALOG,
+  SERIES_CATALOG,
   estimateAsciiDifficulty,
   filterFuzzyGameMatches,
   getConsoleDefinition,
@@ -19,6 +21,7 @@ import {
   sortTabs,
   type ConsoleSummary,
   type DifficultyTier,
+  type DiscoveryCountsResponse,
   type SyncStatusResponse,
   type TabFormat,
   type TabSortOption,
@@ -750,6 +753,25 @@ class LocalMobileBackend {
       name: def.name,
       count: counts.get(def.name.toLowerCase()) ?? 0,
     }));
+  }
+
+  async getDiscoveryCounts(): Promise<DiscoveryCountsResponse> {
+    await this.ensureInitialized();
+    const series: Record<string, number> = {};
+    const genres: Record<string, number> = {};
+    const consoles: Record<string, number> = {};
+    for (const s of SERIES_CATALOG) series[s.id] = 0;
+    for (const g of GENRE_CATALOG) genres[g.id] = 0;
+    for (const tab of this.catalog.values()) {
+      consoles[tab.console] = (consoles[tab.console] ?? 0) + 1;
+      for (const s of SERIES_CATALOG) {
+        if (matchesSeries(tab, s)) series[s.id] += 1;
+      }
+      for (const g of GENRE_CATALOG) {
+        if (matchesGenre(tab, g)) genres[g.id] += 1;
+      }
+    }
+    return { series, genres, consoles };
   }
 
   getAllCatalogSummaries(): TabSummary[] {

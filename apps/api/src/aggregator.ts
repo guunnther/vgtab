@@ -2,11 +2,8 @@ import {
   CONSOLE_CATALOG,
   DIFFICULTY_ESTIMATOR_VERSION,
   estimateAsciiDifficulty,
-  getDifficultyRangeForTier,
   getSeriesById,
-  isGuitarProFormat,
   resolveConsoleAlias,
-  sortTabs,
   type ConsoleSummary,
   type DifficultyTier,
   type GameSummary,
@@ -52,40 +49,6 @@ export class TabAggregator {
 
   getAdapterNames(): string[] {
     return this.adapters.map((a) => a.name);
-  }
-
-  private matchesFilters(tab: TabSummary, params: AggregateSearchParams): boolean {
-    if (params.console && params.console.toLowerCase() !== 'all') {
-      if (tab.console.toLowerCase() !== params.console.toLowerCase()) return false;
-    }
-    if (params.format && params.format.toLowerCase() !== 'all') {
-      const f = params.format.toLowerCase();
-      if (f === 'gp' || f === 'guitarpro') {
-        if (!isGuitarProFormat(tab.format)) return false;
-      } else if (tab.format !== f) {
-        return false;
-      }
-    }
-    if (params.game && params.game.trim()) {
-      const g = params.game.trim().toLowerCase();
-      if (!tab.game.toLowerCase().includes(g)) return false;
-    }
-    if (optionsOrSource(params.source)) {
-      if (tab.source.toLowerCase() !== params.source!.toLowerCase()) return false;
-    }
-
-    // Difficulty tier & numeric bounds filter
-    const tierRange = params.difficulty
-      ? getDifficultyRangeForTier(params.difficulty)
-      : {};
-    const minD = params.minDifficulty ?? tierRange.min;
-    const maxD = params.maxDifficulty ?? tierRange.max;
-    if (minD !== undefined || maxD !== undefined) {
-      if (tab.difficulty === null || tab.difficulty === undefined) return false;
-      if (minD !== undefined && tab.difficulty < minD) return false;
-      if (maxD !== undefined && tab.difficulty > maxD) return false;
-    }
-    return true;
   }
 
   async search(params: AggregateSearchParams): Promise<TabsSearchResponse> {
