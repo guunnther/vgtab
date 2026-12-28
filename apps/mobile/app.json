@@ -2,7 +2,7 @@
   "expo": {
     "name": "VGTab",
     "slug": "vgtab",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "scheme": "vgtab",
     "orientation": "default",
     "userInterfaceStyle": "dark",
@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.vgtab.app",
-      "versionCode": 4,
+      "versionCode": 6,
       "edgeToEdgeEnabled": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -35,15 +35,22 @@
       "expo-font",
       "./plugins/withFoldableConfigChanges",
       "./plugins/withAlphaTabAssets",
+      "./plugins/withMuscriptorNative",
       [
         "expo-build-properties",
         {
           "android": {
+            "minSdkVersion": 28,
             "usesCleartextTraffic": true
           }
         }
       ],
-      "expo-audio"
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow VGTab to record guitar riffs for offline audio-to-tab transcription."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": false

@@ -11,7 +11,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: [
-      'packages/shared/src/__tests__/**/*.test.ts',
+      'packages/shared/src/**/__tests__/**/*.test.ts',
       'apps/api/test/**/*.test.ts',
     ],
   },

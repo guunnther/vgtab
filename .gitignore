@@ -5,6 +5,8 @@ dist/
 web-build/
 apps/mobile/android/
 apps/mobile/ios/
+apps/mobile/modules/*/android/.cxx/
+apps/mobile/modules/*/android/build/
 *.apk
 *.aab
 *.log

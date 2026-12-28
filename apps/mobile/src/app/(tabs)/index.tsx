@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
 import {
   useInfiniteQuery,
   useQuery,
@@ -44,6 +45,42 @@ import { TabCard } from '@/components/TabCard';
 import { TabReaderWorkspace } from '@/components/TabReaderWorkspace';
 import { useLibrary } from '@/context/LibraryContext';
 import { useLayoutMode } from '@/hooks/useLayoutMode';
+import {
+  BASIC_PITCH_APACHE_NOTICE,
+  BASIC_PITCH_CONTOUR_MODEL,
+  BEAT_THIS_PACK_BYTES,
+  INITIAL_BEAT_PACK_STATE,
+  INITIAL_BEND_MODEL_STATE,
+  INITIAL_FRETTING_PACK_STATE,
+  LOW_MEMORY_WARNING_MB,
+  MUSCRIPTOR_CC_BY_NC_NOTICE,
+  MUSCRIPTOR_MODELS,
+  MUSCRIPTOR_TIER_ORDER,
+  cancelBeatPackDownload,
+  cancelMuScriptorDownload,
+  computeTotalInstalledModelBytes,
+  createInitialModelPackState,
+  deleteBeatPack,
+  deleteBendModel,
+  deleteFrettingPack,
+  deleteMuScriptorModel,
+  downloadBeatPack,
+  downloadBendModel,
+  downloadMuScriptorModel,
+  formatBytesCompact,
+  formatMuscriptorBackendLabel,
+  getBeatPackStatus,
+  getBendModelStatus,
+  getFrettingPackStatus,
+  getMuScriptorModelsSnapshot,
+  importFrettingPackAssets,
+  isMuScriptorDownloadSupportedOnPlatform,
+  setActiveMuScriptorModel,
+  type FrettingPackState,
+  type ModelPackState,
+  type MuScriptorTier,
+} from '@/lib/modelManager';
+import { getMuscriptorDeviceInfo } from '@/lib/transcribePipeline';
 import {
   clearCacheAndResync,
   fetchConsoles,
@@ -101,6 +138,66 @@ export default function BrowseScreen() {
   const [groupVersions, setGroupVersions] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [muscriptorModels, setMuscriptorModels] = useState<Record<MuScriptorTier, ModelPackState>>({
+    medium: createInitialModelPackState('medium'),
+    small: createInitialModelPackState('small'),
+  });
+  const [activeModelTier, setActiveModelTier] = useState<MuScriptorTier | null>(null);
+  const [bendModelState, setBendModelState] = useState<ModelPackState>(INITIAL_BEND_MODEL_STATE);
+  const [beatPackState, setBeatPackState] = useState<ModelPackState>(INITIAL_BEAT_PACK_STATE);
+  const [frettingPackState, setFrettingPackState] = useState<FrettingPackState>(
+    INITIAL_FRETTING_PACK_STATE,
+  );
+  const [showLicenseNotice, setShowLicenseNotice] = useState(false);
+  const totalAiStorageBytes = computeTotalInstalledModelBytes({
+    medium: muscriptorModels.medium,
+    small: muscriptorModels.small,
+    bend: bendModelState,
+    beat: beatPackState,
+    fretting: frettingPackState,
+  });
+  const deviceMlInfo = useMemo(
+    () => (settingsModalOpen ? getMuscriptorDeviceInfo() : null),
+    [settingsModalOpen],
+  );
+  const refreshMuscriptorModels = () => {
+    Promise.all([
+      getMuScriptorModelsSnapshot(),
+      getBendModelStatus(),
+      getBeatPackStatus(),
+      getFrettingPackStatus(),
+    ])
+      .then(([snap, bend, beat, fret]) => {
+        setMuscriptorModels(snap.models);
+        setActiveModelTier(snap.activeTier);
+        setBendModelState(bend);
+        setBeatPackState(beat);
+        setFrettingPackState(fret);
+      })
+      .catch(() => undefined);
+  };
+  useEffect(() => {
+    if (!settingsModalOpen) return;
+    let active = true;
+    Promise.all([
+      getMuScriptorModelsSnapshot(),
+      getBendModelStatus(),
+      getBeatPackStatus(),
+      getFrettingPackStatus(),
+    ])
+      .then(([snap, bend, beat, fret]) => {
+        if (!active) return;
+        setMuscriptorModels(snap.models);
+        setActiveModelTier(snap.activeTier);
+        setBendModelState(bend);
+        setBeatPackState(beat);
+        setFrettingPackState(fret);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [settingsModalOpen]);
   const [selectedPreviewTabId, setSelectedPreviewTabId] = useState<string | null>(null);
   const [apiReady, setApiReady] = useState(false);
   const [ratingProgress, setRatingProgress] = useState<RatingQueueProgress>({
@@ -850,7 +947,8 @@ export default function BrowseScreen() {
           onPress={() => setSettingsModalOpen(false)}
           accessibilityLabel="Close settings modal"
         >
-          <Pressable style={styles.modalCard} onPress={() => undefined}>
+          <Pressable style={[styles.modalCard, { maxHeight: '85%' }]} onPress={() => undefined}>
+            <ScrollView contentContainerStyle={{ gap: 12 }} showsVerticalScrollIndicator={false}>
             <Text style={styles.modalTitle}>Cache &amp; Sync Settings</Text>
             <Text style={styles.modalHint}>
               {isStandaloneMode()
@@ -876,6 +974,401 @@ export default function BrowseScreen() {
                 <Text style={styles.clearCacheText}>Clear Cache &amp; Re-index</Text>
               </Pressable>
             ) : null}
+
+            <View style={styles.aiModelsDivider} />
+            <View style={styles.aiModelsBox}>
+              <View style={styles.aiModelsHeader}>
+                <Text style={styles.aiModelsTitle}>Offline AI Transcription (Optional)</Text>
+                <View style={styles.accelPill}>
+                  <Text style={styles.accelPillText}>
+                    {formatBytesCompact(totalAiStorageBytes)} ·{' '}
+                    {deviceMlInfo ? formatMuscriptorBackendLabel(deviceMlInfo) : 'CPU'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.modalHint}>
+                0 bytes of AI models are bundled in VGTab. Download MuScriptor only if you want
+                on-device audio-to-tab transcription — delete anytime to reclaim 100% of disk space.
+                {deviceMlInfo && deviceMlInfo.availableRamMb > 0
+                  ? ` Free RAM: ${deviceMlInfo.availableRamMb} MB.`
+                  : ''}
+              </Text>
+
+              {MUSCRIPTOR_TIER_ORDER.map((tier) => {
+                const spec = MUSCRIPTOR_MODELS[tier];
+                const state = muscriptorModels[tier];
+                const isActive = activeModelTier === tier && state.status === 'installed';
+                const showLowRamHint =
+                  tier === 'medium' &&
+                  deviceMlInfo !== null &&
+                  deviceMlInfo.availableRamMb > 0 &&
+                  deviceMlInfo.availableRamMb < LOW_MEMORY_WARNING_MB;
+
+                return (
+                  <View key={tier} style={styles.modelTierCard}>
+                    <View style={styles.aiModelsHeader}>
+                      <Text style={styles.modelTierName}>{spec.label}</Text>
+                      <View
+                        style={[
+                          styles.accelPill,
+                          !spec.recommended && styles.modelBadgeSecondary,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.accelPillText,
+                            !spec.recommended && styles.modelBadgeSecondaryText,
+                          ]}
+                        >
+                          {spec.badge}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.aiModelsRow}>
+                      {spec.sizeLabel} download · {spec.runtimeRamLabel} ·{' '}
+                      {state.status === 'installed'
+                        ? isActive
+                          ? 'Active'
+                          : 'Installed'
+                        : state.status === 'downloading'
+                          ? `Downloading ${Math.round(state.progress * 100)}%`
+                          : state.status === 'verifying'
+                            ? 'Verifying SHA-256…'
+                            : state.status === 'error'
+                              ? 'Error'
+                              : 'Not installed'}
+                    </Text>
+                    <Text style={styles.modelTierDesc}>{spec.description}</Text>
+
+                    {showLowRamHint ? (
+                      <Text style={styles.lowRamHint}>
+                        Hint: Available RAM is below 1.5 GB ({deviceMlInfo.availableRamMb} MB).
+                        MuScriptor Small may run more smoothly on this device.
+                      </Text>
+                    ) : null}
+
+                    {state.error ? (
+                      <Text style={styles.aiModelsError}>{state.error}</Text>
+                    ) : null}
+
+                    {state.status === 'downloading' || state.status === 'verifying' ? (
+                      <View style={{ gap: 4 }}>
+                        <View style={styles.aiProgressTrack}>
+                          <View
+                            style={[
+                              styles.aiProgressFill,
+                              { width: `${Math.max(4, Math.round(state.progress * 100))}%` },
+                            ]}
+                          />
+                        </View>
+                        <Text style={styles.modelTierDesc}>
+                          {state.status === 'verifying'
+                            ? 'Verifying SHA-256 checksum…'
+                            : `${formatBytesCompact(state.bytesWritten)} / ${formatBytesCompact(state.totalBytes)}`}
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    {state.status === 'installed' ? (
+                      <View style={styles.modelBtnRow}>
+                        <Pressable
+                          onPress={async () => {
+                            await setActiveMuScriptorModel(tier);
+                            setActiveModelTier(tier);
+                          }}
+                          style={[
+                            styles.modelActionBtn,
+                            isActive && styles.modelActionBtnActive,
+                          ]}
+                        >
+                          <Ionicons
+                            name={isActive ? 'radio-button-on' : 'radio-button-off'}
+                            size={14}
+                            color={isActive ? darkPalette.onAccent : darkPalette.accent}
+                          />
+                          <Text
+                            style={[
+                              styles.downloadPackText,
+                              isActive && { color: darkPalette.onAccent },
+                            ]}
+                          >
+                            {isActive ? 'Active Model' : 'Use This Model'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={async () => {
+                            await deleteMuScriptorModel(tier);
+                            refreshMuscriptorModels();
+                          }}
+                          style={[styles.deletePackBtn, { flex: 0, paddingHorizontal: 12, marginTop: 0 }]}
+                        >
+                          <Ionicons name="trash-outline" size={14} color={darkPalette.danger} />
+                          <Text style={styles.deletePackText}>Delete</Text>
+                        </Pressable>
+                      </View>
+                    ) : isMuScriptorDownloadSupportedOnPlatform() ? (
+                      state.status === 'downloading' ? (
+                        <Pressable
+                          onPress={async () => {
+                            await cancelMuScriptorDownload(tier);
+                            setMuscriptorModels((prev) => ({
+                              ...prev,
+                              [tier]: createInitialModelPackState(tier),
+                            }));
+                          }}
+                          style={styles.deletePackBtn}
+                        >
+                          <Text style={styles.deletePackText}>Cancel Download</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          onPress={() => {
+                            void downloadMuScriptorModel(tier, (next) => {
+                              setMuscriptorModels((prev) => ({ ...prev, [tier]: next }));
+                              if (next.status === 'installed') {
+                                refreshMuscriptorModels();
+                              }
+                            });
+                          }}
+                          style={[
+                            styles.downloadPackBtn,
+                            spec.recommended && styles.downloadPackBtnPrimary,
+                          ]}
+                        >
+                          <Ionicons
+                            name="cloud-download-outline"
+                            size={14}
+                            color={spec.recommended ? darkPalette.onAccent : darkPalette.accent}
+                          />
+                          <Text
+                            style={[
+                              styles.downloadPackText,
+                              spec.recommended && { color: darkPalette.onAccent },
+                            ]}
+                          >
+                            Download {tier === 'medium' ? 'Medium' : 'Small'} ({spec.sizeLabel})
+                          </Text>
+                        </Pressable>
+                      )
+                    ) : (
+                      <Text style={styles.modalHint}>
+                        On-device MuScriptor downloads require the Android or iOS native app.
+                      </Text>
+                    )}
+                  </View>
+                );
+              })}
+
+              {/* Phase 2 — Optional 230 KB Basic Pitch Bend & Vibrato Contour Enricher */}
+              <View style={styles.modelTierCard}>
+                <View style={styles.aiModelsHeader}>
+                  <Text style={styles.modelTierName}>{BASIC_PITCH_CONTOUR_MODEL.label}</Text>
+                  <View style={[styles.accelPill, styles.modelBadgeSecondary]}>
+                    <Text style={[styles.accelPillText, styles.modelBadgeSecondaryText]}>
+                      {BASIC_PITCH_CONTOUR_MODEL.sizeLabel} · Apache-2.0
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.aiModelsRow}>
+                  {BASIC_PITCH_CONTOUR_MODEL.runtimeLabel} ·{' '}
+                  {bendModelState.status === 'installed'
+                    ? 'Installed'
+                    : bendModelState.status === 'downloading'
+                      ? 'Downloading…'
+                      : bendModelState.status === 'verifying'
+                        ? 'Verifying SHA-256…'
+                        : bendModelState.status === 'error'
+                          ? 'Error'
+                          : 'Not installed (auto-fetched with MuScriptor)'}
+                </Text>
+                {bendModelState.error ? (
+                  <Text style={styles.aiModelsError}>{bendModelState.error}</Text>
+                ) : null}
+                {bendModelState.status === 'installed' ? (
+                  <Pressable
+                    onPress={async () => {
+                      const next = await deleteBendModel();
+                      setBendModelState(next);
+                    }}
+                    style={styles.deletePackBtn}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={darkPalette.danger} />
+                    <Text style={styles.deletePackText}>Delete Bend Enricher (230 KB)</Text>
+                  </Pressable>
+                ) : isMuScriptorDownloadSupportedOnPlatform() ? (
+                  <Pressable
+                    onPress={() => {
+                      void downloadBendModel(setBendModelState);
+                    }}
+                    style={styles.downloadPackBtn}
+                  >
+                    <Ionicons name="cloud-download-outline" size={14} color={darkPalette.accent} />
+                    <Text style={styles.downloadPackText}>
+                      Download Bend Enricher ({BASIC_PITCH_CONTOUR_MODEL.sizeLabel})
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {/* Phase 3 — Beat This! Small Neural Beat & Downbeat Tracker */}
+              <View style={styles.modelTierCard}>
+                <View style={styles.aiModelsHeader}>
+                  <Text style={styles.modelTierName}>Beat This! Small</Text>
+                  <View style={[styles.accelPill, styles.modelBadgeSecondary]}>
+                    <Text style={[styles.accelPillText, styles.modelBadgeSecondaryText]}>
+                      {formatBytesCompact(BEAT_THIS_PACK_BYTES)} · MIT
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.aiModelsRow}>
+                  Rubato &amp; odd-meter beat/downbeat tracker ·{' '}
+                  {beatPackState.status === 'installed'
+                    ? 'Installed'
+                    : beatPackState.status === 'downloading'
+                      ? `Downloading ${Math.round(beatPackState.progress * 100)}%`
+                      : beatPackState.status === 'verifying'
+                        ? 'Verifying SHA-256…'
+                        : beatPackState.status === 'error'
+                          ? 'Error'
+                          : 'Not installed (uses autocorrelation)'}
+                </Text>
+                {beatPackState.error ? (
+                  <Text style={styles.aiModelsError}>{beatPackState.error}</Text>
+                ) : null}
+                {beatPackState.status === 'downloading' || beatPackState.status === 'verifying' ? (
+                  <View style={styles.aiProgressTrack}>
+                    <View
+                      style={[
+                        styles.aiProgressFill,
+                        { width: `${Math.max(4, Math.round(beatPackState.progress * 100))}%` },
+                      ]}
+                    />
+                  </View>
+                ) : null}
+                {beatPackState.status === 'installed' ? (
+                  <Pressable
+                    onPress={async () => {
+                      const next = await deleteBeatPack();
+                      setBeatPackState(next);
+                    }}
+                    style={styles.deletePackBtn}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={darkPalette.danger} />
+                    <Text style={styles.deletePackText}>Delete Beat This! Pack</Text>
+                  </Pressable>
+                ) : isMuScriptorDownloadSupportedOnPlatform() ? (
+                  beatPackState.status === 'downloading' ? (
+                    <Pressable
+                      onPress={async () => {
+                        await cancelBeatPackDownload();
+                        setBeatPackState(INITIAL_BEAT_PACK_STATE);
+                      }}
+                      style={styles.deletePackBtn}
+                    >
+                      <Text style={styles.deletePackText}>Cancel Download</Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() => {
+                        void downloadBeatPack(setBeatPackState);
+                      }}
+                      style={styles.downloadPackBtn}
+                    >
+                      <Ionicons name="cloud-download-outline" size={14} color={darkPalette.accent} />
+                      <Text style={styles.downloadPackText}>
+                        Download Beat This! ({formatBytesCompact(BEAT_THIS_PACK_BYTES)})
+                      </Text>
+                    </Pressable>
+                  )
+                ) : null}
+              </View>
+
+              {/* Phase 3 — Fretting-Transformer Local ONNX Import */}
+              <View style={styles.modelTierCard}>
+                <View style={styles.aiModelsHeader}>
+                  <Text style={styles.modelTierName}>Fretting-Transformer</Text>
+                  <View style={[styles.accelPill, styles.modelBadgeSecondary]}>
+                    <Text style={[styles.accelPillText, styles.modelBadgeSecondaryText]}>
+                      Local ONNX Import
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.aiModelsRow}>
+                  Optional neural guitar fingering (+ Viterbi guardrail) ·{' '}
+                  {frettingPackState.status === 'installed'
+                    ? `Installed (${formatBytesCompact(frettingPackState.totalBytes)})`
+                    : 'Using Viterbi fallback'}
+                </Text>
+                <Text style={styles.modelTierDesc}>
+                  Export fretting_t5_encoder.onnx, fretting_t5_decoder.onnx &amp; tokenizer.json
+                  via scripts/export-open-fret-onnx.py.
+                </Text>
+                {frettingPackState.error ? (
+                  <Text style={styles.aiModelsError}>{frettingPackState.error}</Text>
+                ) : null}
+                {frettingPackState.status === 'installed' ? (
+                  <Pressable
+                    onPress={async () => {
+                      const next = await deleteFrettingPack();
+                      setFrettingPackState(next);
+                    }}
+                    style={styles.deletePackBtn}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={darkPalette.danger} />
+                    <Text style={styles.deletePackText}>Delete Fretting-Transformer</Text>
+                  </Pressable>
+                ) : isMuScriptorDownloadSupportedOnPlatform() ? (
+                  <Pressable
+                    onPress={async () => {
+                      try {
+                        const pick = await DocumentPicker.getDocumentAsync({
+                          type: ['*/*'],
+                          copyToCacheDirectory: true,
+                          multiple: true,
+                        });
+                        if (pick.canceled || !pick.assets?.length) return;
+                        const res = await importFrettingPackAssets(
+                          pick.assets.map((a) => ({ uri: a.uri, name: a.name })),
+                        );
+                        setFrettingPackState(res);
+                      } catch (err) {
+                        setFrettingPackState({
+                          status: 'error',
+                          totalBytes: 0,
+                          error:
+                            err instanceof Error ? err.message : 'Failed to import model files.',
+                        });
+                      }
+                    }}
+                    style={styles.downloadPackBtn}
+                  >
+                    <Ionicons name="folder-open-outline" size={14} color={darkPalette.accent} />
+                    <Text style={styles.downloadPackText}>Import Exported ONNX Files</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              <Pressable
+                onPress={() => setShowLicenseNotice((v) => !v)}
+                style={styles.licenseToggle}
+              >
+                <Ionicons
+                  name={showLicenseNotice ? 'chevron-up' : 'chevron-down'}
+                  size={13}
+                  color={darkPalette.textMuted}
+                />
+                <Text style={styles.licenseToggleText}>
+                  Model Licenses &amp; Conditions of Use (CC BY-NC 4.0 / Apache-2.0)
+                </Text>
+              </Pressable>
+              {showLicenseNotice ? (
+                <View style={styles.licenseBox}>
+                  <Text style={styles.licenseText}>{MUSCRIPTOR_CC_BY_NC_NOTICE}</Text>
+                  <View style={styles.aiModelsDivider} />
+                  <Text style={styles.licenseText}>{BASIC_PITCH_APACHE_NOTICE}</Text>
+                </View>
+              ) : null}
+            </View>
             <View style={styles.modalButtons}>
               <Pressable
                 onPress={() => setSettingsModalOpen(false)}
@@ -884,6 +1377,7 @@ export default function BrowseScreen() {
                 <Text style={styles.modalBtnPrimaryText}>Done</Text>
               </Pressable>
             </View>
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -1260,5 +1754,175 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: darkPalette.accent,
+  },
+  aiModelsDivider: {
+    height: 1,
+    backgroundColor: darkPalette.border,
+    marginVertical: 2,
+  },
+  aiModelsSubDivider: {
+    height: 1,
+    backgroundColor: darkPalette.border,
+    opacity: 0.55,
+    marginVertical: 4,
+  },
+  aiModelsBox: {
+    gap: 6,
+  },
+  aiModelsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  aiModelsTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: darkPalette.text,
+  },
+  accelPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: darkPalette.accent,
+    backgroundColor: darkPalette.accentSoft,
+  },
+  accelPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: darkPalette.accent,
+  },
+  aiModelsRow: {
+    fontSize: 12,
+    color: darkPalette.textSecondary,
+  },
+  aiModelsError: {
+    fontSize: 11,
+    color: darkPalette.danger,
+  },
+  aiProgressTrack: {
+    width: '100%',
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: darkPalette.surfaceElevated,
+    overflow: 'hidden',
+  },
+  aiProgressFill: {
+    height: '100%',
+    backgroundColor: darkPalette.accent,
+  },
+  downloadPackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: darkPalette.accent,
+    backgroundColor: darkPalette.accentSoft,
+    marginTop: 2,
+  },
+  downloadPackText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: darkPalette.accent,
+  },
+  deletePackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.35)',
+    backgroundColor: 'rgba(248, 113, 113, 0.12)',
+    marginTop: 2,
+  },
+  deletePackText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: darkPalette.danger,
+  },
+  modelTierCard: {
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+    backgroundColor: darkPalette.surfaceElevated,
+    gap: 5,
+    marginTop: 4,
+  },
+  modelTierName: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: darkPalette.text,
+  },
+  modelTierDesc: {
+    fontSize: 11,
+    color: darkPalette.textMuted,
+    lineHeight: 15,
+  },
+  modelBadgeSecondary: {
+    borderColor: darkPalette.border,
+    backgroundColor: darkPalette.surface,
+  },
+  modelBadgeSecondaryText: {
+    color: darkPalette.textSecondary,
+  },
+  lowRamHint: {
+    fontSize: 11,
+    color: darkPalette.warning,
+    lineHeight: 15,
+  },
+  modelBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  modelActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: darkPalette.accent,
+    backgroundColor: darkPalette.accentSoft,
+  },
+  modelActionBtnActive: {
+    backgroundColor: darkPalette.accent,
+  },
+  downloadPackBtnPrimary: {
+    backgroundColor: darkPalette.accent,
+  },
+  licenseToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 4,
+    marginTop: 4,
+  },
+  licenseToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: darkPalette.textMuted,
+  },
+  licenseBox: {
+    padding: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: darkPalette.border,
+    backgroundColor: darkPalette.bg,
+  },
+  licenseText: {
+    fontSize: 10,
+    color: darkPalette.textMuted,
+    lineHeight: 14,
   },
 });

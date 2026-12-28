@@ -21,6 +21,7 @@ import {
   type TabFormat,
   type UnifiedTab,
 } from '@vgtab/shared';
+import { TranscribeModal } from '@/components/TranscribeModal';
 import { useLibrary } from '@/context/LibraryContext';
 import { darkPalette } from '@/theme/tokens';
 
@@ -92,6 +93,7 @@ export default function ImportScreen() {
   const [difficultyChoice, setDifficultyChoice] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'error' | 'ok'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [transcribeOpen, setTranscribeOpen] = useState(false);
 
   const handlePickFile = async () => {
     setStatusMsg(null);
@@ -278,6 +280,22 @@ export default function ImportScreen() {
         </View>
 
         <Pressable
+          onPress={() => setTranscribeOpen(true)}
+          style={({ pressed }) => [styles.aiCard, pressed && styles.dropzonePressed]}
+        >
+          <View style={styles.aiIconWrap}>
+            <Ionicons name="sparkles" size={22} color={darkPalette.onAccent} />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.aiTitle}>Transcribe Audio / Video to Tab (Offline AI)</Text>
+            <Text style={styles.aiSubtitle}>
+              Optional MuScriptor download (0 bytes bundled) — transcribe guitar or full bands from .mp3, .m4a, .wav, .mp4, or mic riffs.
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={darkPalette.accent} />
+        </Pressable>
+
+        <Pressable
           onPress={handlePickFile}
           style={({ pressed }) => [styles.dropzone, pressed && styles.dropzonePressed]}
         >
@@ -355,6 +373,17 @@ export default function ImportScreen() {
           </Text>
         </Pressable>
       </ScrollView>
+
+      <TranscribeModal
+        visible={transcribeOpen}
+        onClose={() => setTranscribeOpen(false)}
+        onSaved={(tabId) => {
+          router.push({
+            pathname: '/tab/[id]',
+            params: { id: encodeURIComponent(tabId) },
+          });
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -410,6 +439,34 @@ const styles = StyleSheet.create({
   },
   dropzonePressed: {
     backgroundColor: darkPalette.surfaceElevated,
+  },
+  aiCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: darkPalette.surface,
+    borderWidth: 1,
+    borderColor: darkPalette.accent,
+    borderRadius: 14,
+    padding: 14,
+  },
+  aiIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: darkPalette.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: darkPalette.text,
+  },
+  aiSubtitle: {
+    fontSize: 12,
+    color: darkPalette.textMuted,
+    lineHeight: 17,
   },
   dropTitle: {
     fontSize: 15,

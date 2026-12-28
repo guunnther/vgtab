@@ -8,3 +8,4 @@ export * from './asciiPlayback';
 export * from './chords';
 export * from './grouping';
 export * from './referenceAudio';
+export * from './transcribe';
