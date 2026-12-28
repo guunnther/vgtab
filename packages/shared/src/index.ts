@@ -5,3 +5,6 @@ export * from './search';
 export * from './difficultyEstimator';
 export * from './asciiParser';
 export * from './asciiPlayback';
+export * from './chords';
+export * from './grouping';
+export * from './referenceAudio';

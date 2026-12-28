@@ -27,6 +27,15 @@ export interface GenreDefinition {
   keywords: string[];
 }
 
+export interface ComposerDefinition {
+  id: string;
+  name: string;
+  shortLabel: string;
+  accentColor: string;
+  aliases: string[];
+  keywords: string[];
+}
+
 /**
  * Full canonical console catalog so every system appears on initial launch
  * even before songs for that platform have been cached locally.
@@ -208,4 +217,46 @@ export function matchesSeries(tab: Pick<TabSummary, 'game' | 'songTitle'>, serie
 export function matchesGenre(tab: Pick<TabSummary, 'game' | 'songTitle'>, genre: GenreDefinition): boolean {
   const hay = normalizeForMatch(`${tab.game} ${tab.songTitle}`);
   return genre.keywords.some((kw) => matchesWordKeyword(hay, kw));
+}
+
+export const COMPOSER_CATALOG: readonly ComposerDefinition[] = [
+  { id: 'koji-kondo', name: 'Koji Kondo', shortLabel: 'Koji Kondo', accentColor: '#10B981', aliases: ['kondo'], keywords: ['zelda', 'ocarina', 'majora', 'link to the past', 'super mario', 'mario bros', 'mario 64', 'star fox', 'wind waker'] },
+  { id: 'nobuo-uematsu', name: 'Nobuo Uematsu', shortLabel: 'N. Uematsu', accentColor: '#60A5FA', aliases: ['uematsu'], keywords: ['final fantasy', 'ffiv', 'ffvi', 'ffvii', 'ffviii', 'ffix', 'ffx', 'ff7', 'lost odyssey', 'blue dragon'] },
+  { id: 'yasunori-mitsuda', name: 'Yasunori Mitsuda', shortLabel: 'Y. Mitsuda', accentColor: '#F59E0B', aliases: ['mitsuda'], keywords: ['chrono trigger', 'chrono cross', 'xenogears', 'xenosaga', 'xenoblade', 'sea of stars'] },
+  { id: 'david-wise', name: 'David Wise', shortLabel: 'David Wise', accentColor: '#D97706', aliases: ['wise'], keywords: ['donkey kong country', 'dkc', 'stickerbush', 'battletoads', 'diddy kong racing'] },
+  { id: 'yoko-shimomura', name: 'Yoko Shimomura', shortLabel: 'Y. Shimomura', accentColor: '#818CF8', aliases: ['shimomura'], keywords: ['kingdom hearts', 'street fighter ii', 'mario rpg', 'mario & luigi', 'parasite eve', 'legend of mana', 'xenoblade'] },
+  { id: 'akira-yamaoka', name: 'Akira Yamaoka', shortLabel: 'A. Yamaoka', accentColor: '#94A3B8', aliases: ['yamaoka'], keywords: ['silent hill'] },
+  { id: 'masato-nakamura', name: 'Masato Nakamura', shortLabel: 'M. Nakamura', accentColor: '#3B82F6', aliases: ['nakamura'], keywords: ['sonic the hedgehog', 'sonic 2', 'green hill'] },
+  { id: 'motoi-sakuraba', name: 'Motoi Sakuraba', shortLabel: 'M. Sakuraba', accentColor: '#0EA5E9', aliases: ['sakuraba'], keywords: ['baten kaitos', 'golden sun', 'tales of', 'star ocean', 'dark souls', 'valkyrie profile'] },
+  { id: 'toby-fox', name: 'Toby Fox', shortLabel: 'Toby Fox', accentColor: '#F43F5E', aliases: ['toby fox'], keywords: ['undertale', 'deltarune', 'megalovania'] },
+  { id: 'christopher-larkin', name: 'Christopher Larkin', shortLabel: 'C. Larkin', accentColor: '#CBD5E1', aliases: ['larkin'], keywords: ['hollow knight', 'silksong'] },
+  { id: 'michiru-yamane', name: 'Michiru Yamane', shortLabel: 'M. Yamane', accentColor: '#DC2626', aliases: ['yamane'], keywords: ['symphony of the night', 'castlevania', 'bloodstained'] },
+  { id: 'junichi-masuda', name: 'Junichi Masuda', shortLabel: 'J. Masuda', accentColor: '#FACC15', aliases: ['masuda'], keywords: ['pokemon', 'pokémon'] },
+  { id: 'grant-kirkhope', name: 'Grant Kirkhope', shortLabel: 'G. Kirkhope', accentColor: '#FB923C', aliases: ['kirkhope'], keywords: ['banjo-kazooie', 'banjo kazooie', 'banjo-tooie', 'goldeneye', 'donkey kong 64', 'perfect dark'] },
+  { id: 'kenji-yamamoto', name: 'Kenji Yamamoto', shortLabel: 'K. Yamamoto', accentColor: '#EA580C', aliases: ['yamamoto'], keywords: ['super metroid', 'metroid prime', 'metroid'] },
+  { id: 'shoji-meguro', name: 'Shoji Meguro', shortLabel: 'S. Meguro', accentColor: '#E11D48', aliases: ['meguro'], keywords: ['persona', 'shin megami', 'digital devil'] },
+  { id: 'kazumi-totaka', name: 'Kazumi Totaka', shortLabel: 'K. Totaka', accentColor: '#22C55E', aliases: ['totaka'], keywords: ['animal crossing', 'luigi\'s mansion', 'yoshi\'s story', 'link\'s awakening'] },
+  { id: 'mahito-yokota', name: 'Mahito Yokota', shortLabel: 'M. Yokota', accentColor: '#A855F7', aliases: ['yokota'], keywords: ['mario galaxy', 'super mario 3d', 'skyward sword'] },
+  { id: 'lena-raine', name: 'Lena Raine', shortLabel: 'Lena Raine', accentColor: '#38BDF8', aliases: ['lena raine'], keywords: ['celeste', 'minecraft', 'chicory'] },
+] as const;
+
+export function getComposerById(id: string): ComposerDefinition | undefined {
+  return COMPOSER_CATALOG.find((c) => c.id === id);
+}
+
+export function matchesComposer(
+  tab: Pick<TabSummary, 'game' | 'songTitle' | 'composer'>,
+  composer: ComposerDefinition,
+): boolean {
+  if (tab.composer && tab.composer.trim()) {
+    const normComp = normalizeForMatch(tab.composer);
+    if (
+      matchesWordKeyword(normComp, composer.name) ||
+      composer.aliases.some((alias) => matchesWordKeyword(normComp, alias))
+    ) {
+      return true;
+    }
+  }
+  const hay = normalizeForMatch(`${tab.game} ${tab.songTitle}`);
+  return composer.keywords.some((kw) => matchesWordKeyword(hay, kw));
 }

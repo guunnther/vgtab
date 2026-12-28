@@ -1,15 +1,27 @@
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { buildAlphaTabHtml } from '@/lib/alphatabHtml';
 import { resolveApiAssetUrl } from '@/lib/api';
+import {
+  DEFAULT_TRACK_MIXER_STATE,
+  type FretboardNote,
+  type LoopRange,
+  type ScoreTrackInfo,
+  type TrackMixerChannelState,
+} from '@/lib/playbackTypes';
 import { useSmoothPlayback } from '@/lib/useSmoothPlayback';
-import type { GuitarProViewerProps } from './GuitarProViewer';
+import { useSpeedTrainer } from '@/lib/useSpeedTrainer';
+import type { GuitarProViewerHandle, GuitarProViewerProps } from './GuitarProViewer';
+import { LiveFretboard } from './LiveFretboard';
+import { ReaderStudioPanel } from './ReaderStudioPanel';
+import { SpeedTrainerControls } from './SpeedTrainerControls';
+import { TrackMixerContent, TrackMixerSheet } from './TrackMixerSheet';
 
 function formatMs(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -22,13 +34,25 @@ function formatMs(ms: number): string {
  * Android/iOS Guitar Pro Viewer powered by bundled offline alphaTab + sonivox.sf3
  * inside react-native-webview (`WebAudioScriptProcessor` for reliable Android audio).
  */
-export function GuitarProViewer({
-  fileUrl,
-  base64Data,
-  title,
-  isDarkMode,
-}: GuitarProViewerProps) {
-  const { palette, toggleDarkMode } = useReaderPrefs();
+export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewerProps>(
+  function GuitarProViewer(
+    {
+      fileUrl,
+      base64Data,
+      alphaTexData,
+      title,
+      isDarkMode,
+      initialPrefs,
+      onPrefsChange,
+      onPracticeStateChange,
+      studioMode = false,
+      studioPanelWidth = 300,
+      headerSlot,
+      notesAndOstSlot,
+    },
+    ref,
+  ) {
+  const { palette, toggleDarkMode, isLeftHanded, toggleLeftHanded } = useReaderPrefs();
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
 
@@ -36,13 +60,60 @@ export function GuitarProViewer({
   const [loadingScore, setLoadingScore] = useState(true);
   const [playerReady, setPlayerReady] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [tempoScale, setTempoScale] = useState(1);
+  const [tempoScale, setTempoScale] = useState(initialPrefs?.tempoScale ?? 1);
   const [looping, setLooping] = useState(false);
   const [metronome, setMetronome] = useState(false);
   const [countIn, setCountIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tracks, setTracks] = useState<ScoreTrackInfo[]>([]);
+  const [visibleTrackIndex, setVisibleTrackIndex] = useState(0);
+  const [trackStates, setTrackStates] = useState<Record<number, TrackMixerChannelState>>({});
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const [loopDrawerOpen, setLoopDrawerOpen] = useState(false);
+  const [loopRange, setLoopRange] = useState<LoopRange | null>(
+    initialPrefs?.loopRange ?? null,
+  );
+  const pendingInitialLoopRef = useRef<LoopRange | null>(initialPrefs?.loopRange ?? null);
+  const didMountPrefsRef = useRef(false);
+  const onPrefsChangeRef = useRef(onPrefsChange);
+  onPrefsChangeRef.current = onPrefsChange;
+  const onPracticeStateChangeRef = useRef(onPracticeStateChange);
+  onPracticeStateChangeRef.current = onPracticeStateChange;
+  const tempoScaleRef = useRef(tempoScale);
+  tempoScaleRef.current = tempoScale;
+
+  useEffect(() => {
+    if (!didMountPrefsRef.current) {
+      didMountPrefsRef.current = true;
+      return;
+    }
+    onPrefsChangeRef.current?.({ tempoScale, loopRange });
+  }, [tempoScale, loopRange]);
+
+  useEffect(() => {
+    onPracticeStateChangeRef.current?.(playing, Math.round(tempoScale * 100));
+  }, [playing, tempoScale]);
+  const [scoreBars, setScoreBars] = useState(0);
+  const [showFretboard, setShowFretboard] = useState(false);
+  const [activeNotes, setActiveNotes] = useState<FretboardNote[]>([]);
+  const [studioCollapsed, setStudioCollapsed] = useState(false);
   const smoothPlayback = useSmoothPlayback(playing);
   const lastSpeedSentRef = useRef(0);
+  const lastVolSentRef = useRef<Record<number, number>>({});
+  const pendingExportsRef = useRef<
+    Map<string, { resolve: (data: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>
+  >(new Map());
+
+  useEffect(() => {
+    const pending = pendingExportsRef.current;
+    return () => {
+      for (const [, entry] of pending) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error('Score viewer closed before export completed.'));
+      }
+      pending.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -65,9 +136,170 @@ export function GuitarProViewer({
     );
   }, []);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      pause: () => sendToWebView({ type: 'pause' }),
+      exportScore: (format: 'gp' | 'mid' | 'tex') =>
+        new Promise<string>((resolve, reject) => {
+          if (!ready) {
+            reject(new Error('Score engine is still loading.'));
+            return;
+          }
+          const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const timer = setTimeout(() => {
+            pendingExportsRef.current.delete(requestId);
+            reject(new Error('Export timed out.'));
+          }, 15_000);
+          pendingExportsRef.current.set(requestId, { resolve, reject, timer });
+          sendToWebView({ type: 'exportScore', requestId, format });
+        }),
+    }),
+    [ready, sendToWebView],
+  );
+
+  const handleTrainerSpeedChange = useCallback(
+    (speedMultiplier: number) => {
+      setTempoScale(speedMultiplier);
+      sendToWebView({ type: 'setSpeed', payload: speedMultiplier });
+    },
+    [sendToWebView],
+  );
+
+  const speedTrainer = useSpeedTrainer({
+    isPlaying: playing,
+    barIndex: smoothPlayback.barIndex,
+    smoothTimeMs: smoothPlayback.smoothTimeMs,
+    loopRange,
+    onSpeedChange: handleTrainerSpeedChange,
+  });
+
+  const totalBars = scoreBars > 0 ? scoreBars : smoothPlayback.totalBars;
+
+  const resetSpeedTrainer = speedTrainer.reset;
+  const applyLoopRange = useCallback(
+    (next: LoopRange | null) => {
+      setLoopRange(next);
+      if (next) {
+        sendToWebView({
+          type: 'setLoopRange',
+          startBar: next.startBar,
+          endBar: next.endBar,
+        });
+      } else {
+        resetSpeedTrainer();
+        sendToWebView({ type: 'setLoopRange', startBar: null, endBar: null });
+      }
+    },
+    [sendToWebView, resetSpeedTrainer],
+  );
+
+  const stepLoopBar = useCallback(
+    (which: 'start' | 'end', delta: number) => {
+      if (totalBars <= 0) return;
+      const maxIdx = totalBars - 1;
+      const current: LoopRange = loopRange ?? {
+        startBar: 0,
+        endBar: Math.min(maxIdx, 1),
+      };
+      let nextStart = current.startBar;
+      let nextEnd = current.endBar;
+      if (which === 'start') {
+        nextStart = Math.max(0, Math.min(maxIdx, nextStart + delta));
+        if (nextStart > nextEnd) nextEnd = nextStart;
+      } else {
+        nextEnd = Math.max(0, Math.min(maxIdx, nextEnd + delta));
+        if (nextEnd < nextStart) nextStart = nextEnd;
+      }
+      applyLoopRange({ startBar: nextStart, endBar: nextEnd });
+    },
+    [totalBars, loopRange, applyLoopRange],
+  );
+
+  const updateSharedTrackState = useCallback(
+    (
+      trackIndex: number,
+      updater: (prev: TrackMixerChannelState) => TrackMixerChannelState,
+    ): TrackMixerChannelState => {
+      const target = tracks.find((t) => t.index === trackIndex);
+      const targetChannel = target?.primaryChannel;
+      const current = trackStates[trackIndex] ?? DEFAULT_TRACK_MIXER_STATE;
+      const next = updater(current);
+      setTrackStates((prev) => {
+        const copy = { ...prev };
+        for (const t of tracks) {
+          if (t.index === trackIndex || (targetChannel !== undefined && t.primaryChannel === targetChannel)) {
+            copy[t.index] = next;
+          }
+        }
+        return copy;
+      });
+      return next;
+    },
+    [tracks, trackStates],
+  );
+
+  const handleToggleTrackMute = useCallback(
+    (trackIndex: number) => {
+      const next = updateSharedTrackState(trackIndex, (prev) => ({
+        ...prev,
+        muted: !prev.muted,
+      }));
+      sendToWebView({ type: 'setTrackMute', trackIndex, muted: next.muted });
+    },
+    [updateSharedTrackState, sendToWebView],
+  );
+
+  const handleToggleTrackSolo = useCallback(
+    (trackIndex: number) => {
+      const next = updateSharedTrackState(trackIndex, (prev) => ({
+        ...prev,
+        solo: !prev.solo,
+      }));
+      sendToWebView({ type: 'setTrackSolo', trackIndex, solo: next.solo });
+    },
+    [updateSharedTrackState, sendToWebView],
+  );
+
+  const handleChangeTrackVolume = useCallback(
+    (trackIndex: number, volume: number, commit = false) => {
+      const clamped = Math.max(0, Math.min(2, volume));
+      updateSharedTrackState(trackIndex, (prev) => ({ ...prev, volume: clamped }));
+      const now = Date.now();
+      if (commit || now - (lastVolSentRef.current[trackIndex] ?? 0) > 80) {
+        lastVolSentRef.current[trackIndex] = now;
+        sendToWebView({ type: 'setTrackVolume', trackIndex, volume: clamped });
+      }
+    },
+    [updateSharedTrackState, sendToWebView],
+  );
+
+  const handleSelectVisibleTrack = useCallback(
+    (trackIndex: number) => {
+      setVisibleTrackIndex(trackIndex);
+      sendToWebView({ type: 'selectVisibleTrack', trackIndex });
+    },
+    [sendToWebView],
+  );
+
+  const handleResetMixer = useCallback(() => {
+    const resetStates: Record<number, TrackMixerChannelState> = {};
+    for (const t of tracks) {
+      resetStates[t.index] = { ...DEFAULT_TRACK_MIXER_STATE };
+      sendToWebView({ type: 'setTrackMute', trackIndex: t.index, muted: false });
+      sendToWebView({ type: 'setTrackSolo', trackIndex: t.index, solo: false });
+      sendToWebView({ type: 'setTrackVolume', trackIndex: t.index, volume: 1 });
+    }
+    setTrackStates(resetStates);
+  }, [tracks, sendToWebView]);
+
   useEffect(() => {
     if (!ready) return;
-    if (base64Data) {
+    if (alphaTexData) {
+      setLoadingScore(true);
+      setError(null);
+      sendToWebView({ type: 'loadAlphaTex', payload: alphaTexData });
+    } else if (base64Data) {
       setLoadingScore(true);
       setError(null);
       sendToWebView({ type: 'loadBase64', payload: base64Data });
@@ -77,9 +309,9 @@ export function GuitarProViewer({
       sendToWebView({ type: 'loadUrl', payload: resolveApiAssetUrl(fileUrl) });
     } else {
       setLoadingScore(false);
-      setError('No Guitar Pro file source provided.');
+      setError('No score file source provided.');
     }
-  }, [ready, base64Data, fileUrl, sendToWebView]);
+  }, [ready, alphaTexData, base64Data, fileUrl, sendToWebView]);
 
   useEffect(() => {
     if (!ready) return;
@@ -96,13 +328,64 @@ export function GuitarProViewer({
         barDurationMs?: number;
         playbackSpeed?: number;
         totalBars?: number;
+        bars?: number;
+        tracks?: ScoreTrackInfo[];
+        notes?: FretboardNote[];
+        timeMs?: number;
         currentTime?: number;
         endTime?: number;
+        requestId?: string;
+        base64?: string;
+        text?: string;
+        error?: string;
         message?: string;
       };
       if (msg.type === 'ready') setReady(true);
-      else if (msg.type === 'rendered') setLoadingScore(false);
-      else if (msg.type === 'playerReady') setPlayerReady(true);
+      else if (msg.type === 'exported' && msg.requestId) {
+        const entry = pendingExportsRef.current.get(msg.requestId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingExportsRef.current.delete(msg.requestId);
+          if (msg.error) entry.reject(new Error(msg.error));
+          else entry.resolve(msg.text ?? msg.base64 ?? '');
+        }
+      }
+      else if (msg.type === 'loaded') {
+        const nextTracks = Array.isArray(msg.tracks)
+          ? msg.tracks.filter((t): t is ScoreTrackInfo => typeof t === 'object' && t !== null)
+          : [];
+        setTracks(nextTracks);
+        setScoreBars(msg.bars ?? 0);
+        setVisibleTrackIndex(0);
+        const initStates: Record<number, TrackMixerChannelState> = {};
+        for (const t of nextTracks) initStates[t.index] = { ...DEFAULT_TRACK_MIXER_STATE };
+        setTrackStates(initStates);
+        const barCount = msg.bars ?? 0;
+        const initLoop = pendingInitialLoopRef.current;
+        pendingInitialLoopRef.current = null;
+        if (initLoop && barCount > 0 && initLoop.endBar < barCount) {
+          setLoopRange(initLoop);
+          sendToWebView({
+            type: 'setLoopRange',
+            startBar: initLoop.startBar,
+            endBar: initLoop.endBar,
+          });
+        } else {
+          setLoopRange(null);
+        }
+        if (tempoScaleRef.current !== 1) {
+          sendToWebView({ type: 'setSpeed', payload: tempoScaleRef.current });
+        }
+        setActiveNotes([]);
+        speedTrainer.reset();
+      } else if (msg.type === 'rendered') setLoadingScore(false);
+      else if (msg.type === 'activeNotes') {
+        setActiveNotes(Array.isArray(msg.notes) ? msg.notes : []);
+      } else if (msg.type === 'beatSeek') {
+        const seekMs = Math.max(0, Number(msg.timeMs) || 0);
+        speedTrainer.notifyManualSeek(smoothPlayback.barIndex, seekMs);
+        smoothPlayback.finishSeek(seekMs);
+      } else if (msg.type === 'playerReady') setPlayerReady(true);
       else if (msg.type === 'playerState') setPlaying(Boolean(msg.playing));
       else if (msg.type === 'position') {
         smoothPlayback.updateFromEngine({
@@ -121,16 +404,278 @@ export function GuitarProViewer({
     } catch {
       // Ignore malformed messages
     }
-  }, [smoothPlayback.updateFromEngine]);
+  }, [sendToWebView, smoothPlayback.updateFromEngine, smoothPlayback.finishSeek, smoothPlayback.barIndex, speedTrainer.reset, speedTrainer.notifyManualSeek]);
 
   const songProgress =
     smoothPlayback.smoothEndMs > 0
       ? Math.max(0, Math.min(1, smoothPlayback.smoothTimeMs / smoothPlayback.smoothEndMs))
       : 0;
 
+  const studioPracticeSlot = studioMode ? (
+    <View style={styles.studioSection}>
+      <View style={styles.studioTransportRow}>
+        <Pressable
+          onPress={() => sendToWebView({ type: 'playPause' })}
+          disabled={!playerReady}
+          style={[
+            styles.playBtn,
+            styles.studioPlayFlex,
+            {
+              backgroundColor: playing ? palette.accent : palette.accentSoft,
+              borderColor: palette.accent,
+              opacity: playerReady ? 1 : 0.5,
+            },
+          ]}
+        >
+          <Ionicons
+            name={playing ? 'pause' : 'play'}
+            size={16}
+            color={playing ? palette.onAccent : palette.accent}
+          />
+          <Text style={[styles.playLabel, { color: playing ? palette.onAccent : palette.accent }]}>
+            {playing ? 'Pause' : 'Play'}
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            sendToWebView({ type: 'stop' });
+            setActiveNotes([]);
+            smoothPlayback.reset();
+            speedTrainer.reset();
+          }}
+          disabled={!playerReady}
+          style={[styles.iconBtn, { borderColor: palette.border, opacity: playerReady ? 1 : 0.5 }]}
+        >
+          <Ionicons name="stop" size={15} color={palette.textSecondary} />
+        </Pressable>
+        <Pressable
+          onPress={() => handleToggleTrackMute(visibleTrackIndex)}
+          disabled={!playerReady || tracks.length < 2}
+          style={[
+            styles.chipBtn,
+            {
+              borderColor: (trackStates[visibleTrackIndex]?.muted ?? false) ? palette.accentAlt : palette.border,
+              backgroundColor: (trackStates[visibleTrackIndex]?.muted ?? false) ? palette.accentAltSoft : 'transparent',
+              opacity: !playerReady || tracks.length < 2 ? 0.45 : 1,
+            },
+          ]}
+        >
+          <Text style={{ fontSize: 11, fontWeight: '700', color: (trackStates[visibleTrackIndex]?.muted ?? false) ? palette.accentAlt : palette.textMuted }}>
+            Backing
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.studioCard, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+        <View style={styles.progressRow}>
+          <Text style={[styles.progressTime, { color: palette.textMuted }]}>
+            {formatMs(smoothPlayback.smoothTimeMs)}
+          </Text>
+          <Slider
+            style={styles.slider}
+            minimumValue={0}
+            maximumValue={Math.max(1000, smoothPlayback.smoothEndMs)}
+            value={Math.min(smoothPlayback.smoothTimeMs, Math.max(1000, smoothPlayback.smoothEndMs))}
+            disabled={!playerReady}
+            onSlidingStart={(v) => {
+              speedTrainer.notifyManualSeek(smoothPlayback.barIndex, v);
+              smoothPlayback.previewSeekMs(v);
+            }}
+            onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
+            onSlidingComplete={(v) => {
+              speedTrainer.notifyManualSeek(smoothPlayback.barIndex, v);
+              sendToWebView({ type: 'seekTime', payload: v });
+              smoothPlayback.finishSeek(v);
+            }}
+            minimumTrackTintColor={palette.accentAlt}
+            maximumTrackTintColor={palette.border}
+            thumbTintColor={palette.accentAlt}
+          />
+          <Text style={[styles.progressTime, { color: palette.textMuted, textAlign: 'right' }]}>
+            {formatMs(smoothPlayback.smoothEndMs)}
+          </Text>
+        </View>
+        <View style={styles.tempoRow}>
+          <Text style={[styles.tempoLabel, { color: palette.textMuted, minWidth: 50 }]}>
+            {smoothPlayback.totalBars > 0 && smoothPlayback.barIndex >= 0
+              ? `Bar ${smoothPlayback.barIndex + 1}/${smoothPlayback.totalBars}`
+              : 'Tempo'}
+          </Text>
+          <Slider
+            style={styles.slider}
+            minimumValue={0.5}
+            maximumValue={1.5}
+            step={0.05}
+            value={tempoScale}
+            onValueChange={(v) => {
+              setTempoScale(v);
+              const now = Date.now();
+              if (now - lastSpeedSentRef.current > 80) {
+                lastSpeedSentRef.current = now;
+                sendToWebView({ type: 'setSpeed', payload: v });
+              }
+            }}
+            onSlidingComplete={(v) => {
+              setTempoScale(v);
+              sendToWebView({ type: 'setSpeed', payload: v });
+            }}
+            minimumTrackTintColor={palette.accent}
+            maximumTrackTintColor={palette.border}
+            thumbTintColor={palette.accent}
+          />
+          <Text style={[styles.tempoValue, { color: palette.textSecondary }]}>
+            {Math.round(tempoScale * 100)}%
+          </Text>
+        </View>
+        <View style={styles.studioWrapRow}>
+          <Pressable
+            onPress={() => {
+              const next = !looping;
+              setLooping(next);
+              sendToWebView({ type: 'setLoop', payload: next });
+            }}
+            style={[styles.chipBtn, { borderColor: looping ? palette.accent : palette.border, backgroundColor: looping ? palette.accentSoft : 'transparent' }]}
+          >
+            <Ionicons name="repeat" size={14} color={looping ? palette.accent : palette.textMuted} />
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const next = !metronome;
+              setMetronome(next);
+              sendToWebView({ type: 'setMetronome', payload: next });
+            }}
+            style={[styles.chipBtn, { borderColor: metronome ? palette.accentAlt : palette.border, backgroundColor: metronome ? palette.accentAltSoft : 'transparent' }]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: metronome ? palette.accentAlt : palette.textMuted }}>
+              Met
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const next = !countIn;
+              setCountIn(next);
+              sendToWebView({ type: 'setCountIn', payload: next });
+            }}
+            style={[styles.chipBtn, { borderColor: countIn ? palette.accent : palette.border, backgroundColor: countIn ? palette.accentSoft : 'transparent' }]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: countIn ? palette.accent : palette.textMuted }}>
+              1-4
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={[styles.studioCard, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+        <Text style={[styles.studioGroupLabel, { color: palette.textMuted }]}>
+          A–B Loop &amp; Speed Trainer
+        </Text>
+        <View style={styles.loopStepperRow}>
+          <View style={[styles.barStepper, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+            <Text style={[styles.barStepperLabel, { color: palette.textMuted }]}>A</Text>
+            <Pressable onPress={() => stepLoopBar('start', -1)} hitSlop={6} style={styles.barStepBtn}>
+              <Ionicons name="remove" size={13} color={palette.textSecondary} />
+            </Pressable>
+            <Text style={[styles.barStepVal, { color: palette.text }]}>
+              {loopRange ? loopRange.startBar + 1 : '—'}
+            </Text>
+            <Pressable onPress={() => stepLoopBar('start', 1)} hitSlop={6} style={styles.barStepBtn}>
+              <Ionicons name="add" size={13} color={palette.textSecondary} />
+            </Pressable>
+          </View>
+          <View style={[styles.barStepper, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+            <Text style={[styles.barStepperLabel, { color: palette.textMuted }]}>B</Text>
+            <Pressable onPress={() => stepLoopBar('end', -1)} hitSlop={6} style={styles.barStepBtn}>
+              <Ionicons name="remove" size={13} color={palette.textSecondary} />
+            </Pressable>
+            <Text style={[styles.barStepVal, { color: palette.text }]}>
+              {loopRange ? loopRange.endBar + 1 : '—'}
+            </Text>
+            <Pressable onPress={() => stepLoopBar('end', 1)} hitSlop={6} style={styles.barStepBtn}>
+              <Ionicons name="add" size={13} color={palette.textSecondary} />
+            </Pressable>
+          </View>
+          <Pressable
+            onPress={() => applyLoopRange(null)}
+            disabled={!loopRange}
+            style={[styles.chipBtn, { borderColor: palette.border, opacity: loopRange ? 1 : 0.4 }]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: palette.textSecondary }}>
+              Clear
+            </Text>
+          </Pressable>
+        </View>
+        <SpeedTrainerControls
+          config={speedTrainer.config}
+          onUpdateConfig={speedTrainer.setConfig}
+          onToggleEnabled={speedTrainer.toggleEnabled}
+          completedLoops={speedTrainer.completedLoops}
+          activePct={speedTrainer.activePct}
+          hasLoopRange={Boolean(loopRange)}
+        />
+      </View>
+
+      <View style={[styles.studioCard, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+        <TrackMixerContent
+          tracks={tracks}
+          visibleTrackIndex={visibleTrackIndex}
+          trackStates={trackStates}
+          onSelectVisibleTrack={handleSelectVisibleTrack}
+          onToggleMute={handleToggleTrackMute}
+          onToggleSolo={handleToggleTrackSolo}
+          onChangeVolume={handleChangeTrackVolume}
+          onResetMixer={handleResetMixer}
+          compactHeader
+        />
+      </View>
+    </View>
+  ) : null;
+
+  const studioFretboardSlot = studioMode ? (
+    <View style={styles.studioSection}>
+      <Text style={[styles.studioGroupLabel, { color: palette.textMuted }]}>
+        Live Fretboard
+      </Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View style={{ minWidth: 340 }}>
+          <LiveFretboard
+            stringLabels={tracks[visibleTrackIndex]?.tuningLabels ?? []}
+            activeNotes={activeNotes}
+            isLeftHanded={isLeftHanded}
+            isPercussion={tracks[visibleTrackIndex]?.isPercussion}
+          />
+        </View>
+      </ScrollView>
+      <View style={[styles.studioCard, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+        <Text style={[styles.studioGroupLabel, { color: palette.textMuted }]}>
+          Display Preferences
+        </Text>
+        <View style={styles.studioWrapRow}>
+          <Pressable
+            onPress={toggleLeftHanded}
+            style={[styles.chipBtn, { borderColor: isLeftHanded ? palette.accent : palette.border, backgroundColor: isLeftHanded ? palette.accentSoft : 'transparent' }]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: isLeftHanded ? palette.accent : palette.textSecondary }}>
+              {isLeftHanded ? 'Left-Handed: ON' : 'Left-Handed'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={toggleDarkMode}
+            style={[styles.chipBtn, { borderColor: palette.border }]}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '700', color: palette.textSecondary }}>
+              {isDarkMode ? 'Light Theme' : 'Dark Theme'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  ) : null;
+
   return (
-    <View style={[styles.container, { backgroundColor: palette.bg }]}>
-      <View style={styles.webviewWrap}>
+    <View style={[styles.container, { backgroundColor: palette.bg }, studioMode && styles.studioRow]}>
+      <View style={styles.mainPane}>
+        {headerSlot ? <View style={styles.headerPad}>{headerSlot}</View> : null}
+        <View style={styles.webviewWrap}>
         <WebView
           ref={webViewRef}
           originWhitelist={['*']}
@@ -166,6 +711,16 @@ export function GuitarProViewer({
         ) : null}
       </View>
 
+      {!studioMode && showFretboard ? (
+        <LiveFretboard
+          stringLabels={tracks[visibleTrackIndex]?.tuningLabels ?? []}
+          activeNotes={activeNotes}
+          isLeftHanded={isLeftHanded}
+          isPercussion={tracks[visibleTrackIndex]?.isPercussion}
+        />
+      ) : null}
+
+      {!studioMode ? (
       <View
         style={[
           styles.toolbar,
@@ -204,9 +759,13 @@ export function GuitarProViewer({
               Math.max(1000, smoothPlayback.smoothEndMs),
             )}
             disabled={!playerReady}
-            onSlidingStart={(v) => smoothPlayback.previewSeekMs(v)}
+            onSlidingStart={(v) => {
+              speedTrainer.notifyManualSeek(smoothPlayback.barIndex, v);
+              smoothPlayback.previewSeekMs(v);
+            }}
             onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
             onSlidingComplete={(v) => {
+              speedTrainer.notifyManualSeek(smoothPlayback.barIndex, v);
               sendToWebView({ type: 'seekTime', payload: v });
               smoothPlayback.finishSeek(v);
             }}
@@ -246,7 +805,9 @@ export function GuitarProViewer({
           <Pressable
             onPress={() => {
               sendToWebView({ type: 'stop' });
+              setActiveNotes([]);
               smoothPlayback.reset();
+              speedTrainer.reset();
             }}
             disabled={!playerReady}
             style={[styles.iconBtn, { borderColor: palette.border, opacity: playerReady ? 1 : 0.5 }]}
@@ -310,6 +871,132 @@ export function GuitarProViewer({
           </Pressable>
 
           <Pressable
+            onPress={() => setLoopDrawerOpen((v) => !v)}
+            disabled={totalBars <= 0}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: loopDrawerOpen || loopRange ? palette.accent : palette.border,
+                backgroundColor:
+                  loopDrawerOpen || loopRange ? palette.accentSoft : 'transparent',
+                opacity: totalBars > 0 ? 1 : 0.45,
+              },
+            ]}
+            accessibilityLabel="Toggle A-B loop and speed trainer"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: loopDrawerOpen || loopRange ? palette.accent : palette.textMuted,
+              }}
+            >
+              {loopRange ? `${loopRange.startBar + 1}–${loopRange.endBar + 1}` : 'A–B'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => handleToggleTrackMute(visibleTrackIndex)}
+            disabled={!playerReady || tracks.length < 2}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor:
+                  (trackStates[visibleTrackIndex]?.muted ?? false)
+                    ? palette.accentAlt
+                    : palette.border,
+                backgroundColor:
+                  (trackStates[visibleTrackIndex]?.muted ?? false)
+                    ? palette.accentAltSoft
+                    : 'transparent',
+                opacity: !playerReady || tracks.length < 2 ? 0.45 : 1,
+              },
+            ]}
+            accessibilityLabel="Toggle backing track mode by muting displayed track"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color:
+                  (trackStates[visibleTrackIndex]?.muted ?? false)
+                    ? palette.accentAlt
+                    : palette.textMuted,
+              }}
+            >
+              Backing
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setMixerOpen(true)}
+            disabled={tracks.length === 0}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: mixerOpen ? palette.accent : palette.border,
+                backgroundColor: mixerOpen ? palette.accentSoft : 'transparent',
+                opacity: tracks.length > 0 ? 1 : 0.45,
+              },
+            ]}
+            accessibilityLabel="Open track mixer"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: mixerOpen ? palette.accent : palette.textSecondary,
+              }}
+            >
+              {tracks.length > 1 ? `Tracks (${tracks.length})` : 'Tracks'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setShowFretboard((v) => !v)}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: showFretboard ? palette.accentAlt : palette.border,
+                backgroundColor: showFretboard ? palette.accentAltSoft : 'transparent',
+              },
+            ]}
+            accessibilityLabel="Toggle live fretboard"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: showFretboard ? palette.accentAlt : palette.textMuted,
+              }}
+            >
+              Fret
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={toggleLeftHanded}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: isLeftHanded ? palette.accent : palette.border,
+                backgroundColor: isLeftHanded ? palette.accentSoft : 'transparent',
+              },
+            ]}
+            accessibilityLabel="Toggle left-handed mirror mode"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: isLeftHanded ? palette.accent : palette.textMuted,
+              }}
+            >
+              LH
+            </Text>
+          </Pressable>
+
+          <Pressable
             onPress={toggleDarkMode}
             style={[styles.iconBtn, { borderColor: palette.border, marginLeft: 'auto' }]}
           >
@@ -320,6 +1007,90 @@ export function GuitarProViewer({
             />
           </Pressable>
         </View>
+
+        {loopDrawerOpen ? (
+          <View
+            style={[
+              styles.loopDrawer,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <View style={styles.loopStepperRow}>
+              <View style={[styles.barStepper, { borderColor: palette.border, backgroundColor: palette.bg }]}>
+                <Text style={[styles.barStepperLabel, { color: palette.textMuted }]}>A</Text>
+                <Pressable
+                  onPress={() => stepLoopBar('start', -1)}
+                  hitSlop={6}
+                  style={styles.barStepBtn}
+                  accessibilityLabel="Decrease loop start bar"
+                >
+                  <Ionicons name="remove" size={13} color={palette.textSecondary} />
+                </Pressable>
+                <Text style={[styles.barStepVal, { color: palette.text }]}>
+                  {loopRange ? loopRange.startBar + 1 : '—'}
+                </Text>
+                <Pressable
+                  onPress={() => stepLoopBar('start', 1)}
+                  hitSlop={6}
+                  style={styles.barStepBtn}
+                  accessibilityLabel="Increase loop start bar"
+                >
+                  <Ionicons name="add" size={13} color={palette.textSecondary} />
+                </Pressable>
+              </View>
+
+              <View style={[styles.barStepper, { borderColor: palette.border, backgroundColor: palette.bg }]}>
+                <Text style={[styles.barStepperLabel, { color: palette.textMuted }]}>B</Text>
+                <Pressable
+                  onPress={() => stepLoopBar('end', -1)}
+                  hitSlop={6}
+                  style={styles.barStepBtn}
+                  accessibilityLabel="Decrease loop end bar"
+                >
+                  <Ionicons name="remove" size={13} color={palette.textSecondary} />
+                </Pressable>
+                <Text style={[styles.barStepVal, { color: palette.text }]}>
+                  {loopRange ? loopRange.endBar + 1 : '—'}
+                </Text>
+                <Pressable
+                  onPress={() => stepLoopBar('end', 1)}
+                  hitSlop={6}
+                  style={styles.barStepBtn}
+                  accessibilityLabel="Increase loop end bar"
+                >
+                  <Ionicons name="add" size={13} color={palette.textSecondary} />
+                </Pressable>
+              </View>
+
+              <Pressable
+                onPress={() => applyLoopRange(null)}
+                disabled={!loopRange}
+                style={[
+                  styles.chipBtn,
+                  {
+                    borderColor: palette.border,
+                    opacity: loopRange ? 1 : 0.4,
+                    marginLeft: 'auto',
+                  },
+                ]}
+                accessibilityLabel="Clear A-B loop"
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: palette.textSecondary }}>
+                  Clear
+                </Text>
+              </Pressable>
+            </View>
+
+            <SpeedTrainerControls
+              config={speedTrainer.config}
+              onUpdateConfig={speedTrainer.setConfig}
+              onToggleEnabled={speedTrainer.toggleEnabled}
+              completedLoops={speedTrainer.completedLoops}
+              activePct={speedTrainer.activePct}
+              hasLoopRange={Boolean(loopRange)}
+            />
+          </View>
+        ) : null}
 
         <View style={styles.tempoRow}>
           <Text style={[styles.tempoLabel, { color: palette.textMuted }]}>
@@ -354,12 +1125,53 @@ export function GuitarProViewer({
           </Text>
         </View>
       </View>
+      ) : null}
+      </View>
+
+      {studioMode ? (
+        <ReaderStudioPanel
+          width={studioPanelWidth}
+          collapsed={studioCollapsed}
+          onToggleCollapse={() => setStudioCollapsed((v) => !v)}
+          practiceSlot={studioPracticeSlot}
+          fretboardSlot={studioFretboardSlot}
+          notesAndOstSlot={notesAndOstSlot}
+        />
+      ) : null}
+
+      <TrackMixerSheet
+        visible={!studioMode && mixerOpen}
+        onClose={() => setMixerOpen(false)}
+        tracks={tracks}
+        visibleTrackIndex={visibleTrackIndex}
+        trackStates={trackStates}
+        onSelectVisibleTrack={handleSelectVisibleTrack}
+        onToggleMute={handleToggleTrackMute}
+        onToggleSolo={handleToggleTrackSolo}
+        onChangeVolume={handleChangeTrackVolume}
+        onResetMixer={handleResetMixer}
+      />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  studioRow: { flexDirection: 'row' },
+  mainPane: { flex: 1, minWidth: 0 },
+  headerPad: {
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    maxWidth: 960,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  studioSection: { gap: 10 },
+  studioTransportRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  studioPlayFlex: { flex: 1, justifyContent: 'center' },
+  studioCard: { borderWidth: 1, borderRadius: 10, padding: 9, gap: 7 },
+  studioGroupLabel: { fontSize: 10.5, fontWeight: '700', letterSpacing: 0.3, textTransform: 'uppercase' },
+  studioWrapRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 },
   webviewWrap: { flex: 1, position: 'relative' },
   overlay: {
     ...StyleSheet.absoluteFillObject,
@@ -389,7 +1201,32 @@ const styles = StyleSheet.create({
   },
   progressRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   progressTime: { fontSize: 10, fontWeight: '700', minWidth: 30 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  loopDrawer: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 8,
+    gap: 6,
+    marginTop: 2,
+  },
+  loopStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  barStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  barStepperLabel: { fontSize: 11, fontWeight: '800' },
+  barStepBtn: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center' },
+  barStepVal: { fontSize: 12, fontWeight: '700', minWidth: 22, textAlign: 'center' },
   playBtn: {
     flexDirection: 'row',
     alignItems: 'center',

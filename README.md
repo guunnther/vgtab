@@ -39,7 +39,8 @@ Powered by **alphaTab** (`AlphaSynth`) + a bundled offline **`sonivox.sf3`** Sou
 - **Standalone On-Device Mode (Android):** Native builds run completely independently with no PC or backend server needed — parsing, ≤ 1 req/sec rate limiting, TTL search caching, metadata indexing, and persistent disk caching (`expo-file-system/legacy` with debounced atomic `.tmp` writes) all happen on the phone.
 - **Incremental background sync:** Indexes all ~95 `nesgametabs.com` tabs (1 WP REST call) plus recent `gametabs.net` pages on first launch; subsequent launches only check for newly added tabs (`after=` on WordPress, early-stop on `/recent-tabs`).
 - **Offline Favorites:** Persists full tab contents (and attempts to cache remote Guitar Pro binaries up to 10 MB) with accurate `Offline` badges.
-- **Local File Import:** Import `.txt`, `.tab`, `.gp3`, `.gp4`, `.gp5`, `.gpx`, or `.gp` files from device storage (2 MB ASCII / 10 MB GP caps) with optional 1–5 difficulty selector (auto-estimates ASCII when left unset), delete confirmation, and IndexedDB (Web) / FileSystem (native) binary storage.
+- **Local File Import:** Import `.txt`, `.tab`, `.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`, `.musicxml`, `.xml` (MusicXML validated), `.mxl`, `.capx`, or `.tex` (alphaTex) files from device storage (2 MB text / 10 MB binary caps) with optional 1–5 difficulty selector (auto-estimates ASCII when left unset), delete confirmation, and IndexedDB (Web) / FileSystem (native) binary storage.
+- **One-Tap Export:** Export any ASCII tab or alphaTab score to **`.gp`** (Guitar Pro 7+), **`.mid`** (multi-track MIDI), or **`.tex`** (alphaTex) via `expo-sharing` on native or Blob download on Web.
 - **Cache & Sync Settings:** Header pill triggers manual sync; Settings modal lets native users **Clear Cache & Re-index**.
 
 ---
@@ -88,7 +89,7 @@ An honest list of rough edges and current trade-offs:
    - **Guitar Pro downloads from remote listings:** Some `gametabs.net` tabs point to external/downloadable GP files whose hosts may block direct mobile downloads or require manual import into the **Import** tab.
    - **Web bottom tab labels:** Expo Web currently uses compact icon-only tab heights to avoid clipping at narrow viewport sizes.
    - **No cloud sync / accounts:** Favorites, imports, and cached ratings live strictly on the local device (no cross-device sync or backup/export yet).
-   - **No automated UI/E2E test suite yet:** Core parsers, playback compiler, API routes, rate limiter, rating queue, and interpolation helpers are covered by 70 Vitest unit/integration tests, while visual/mobile UI flows are verified manually.
+   - **No automated UI/E2E test suite yet:** Core parsers, playback compiler, chord dictionary, Speed Trainer state machine, API routes, rate limiter, rating queue, exporters, and interpolation helpers are covered by 87 Vitest unit/integration tests, while visual/mobile UI flows are verified manually.
    - **API test fixture & catalog polish:** `nesgametabs.com` catalog entries don't expose difficulty ratings at listing time (they are estimated once opened or queued).
 
 ---
@@ -115,7 +116,7 @@ Other useful scripts:
 ```bash
 npm run dev:mobile     # Start Expo dev server (iOS / Android)
 npm run typecheck      # tsc --noEmit across @vgtab/shared, @vgtab/api, @vgtab/mobile
-npm test               # Run all Vitest suites (16 files, 70 tests)
+npm test               # Run all Vitest suites (19 files, 87 tests)
 npm run test:watch     # Watch mode for Vitest
 ```
 
@@ -139,7 +140,7 @@ cd android
 ---
 
 ## Credits & Third-Party Assets
-- Tab rendering and audio synthesis powered by [**alphaTab**](https://alphatab.net/) (`@coderline/alphatab`).
+- Tab rendering, export, and audio synthesis powered by [**alphaTab**](https://alphatab.net/) (`@coderline/alphatab`, currently resolved & bundled at **`v1.9.0`**).
 - Musical notation font: **Bravura** (SIL Open Font License — see `apps/mobile/public/alphatab/font/Bravura-OFL.txt`).
 - Bundled GM SoundFont: **`sonivox.sf3`** (bundled with alphaTab).
 - All video game tabs remain the property of their respective transcribers and source sites (`gametabs.net`, `nesgametabs.com`); VGTab always links back to the original source.

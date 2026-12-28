@@ -11,6 +11,17 @@ export interface IndexableNesGameTabs {
   fetchCatalog(afterIso?: string | null): Promise<TabSummary[]>;
 }
 
+export interface IndexableVideoGameJam {
+  readonly name: string;
+  getAllConsoleSlugs(): string[];
+  fetchConsoleCatalog(consoleSlug: string): Promise<TabSummary[]>;
+}
+
+export interface IndexableGProTab {
+  readonly name: string;
+  fetchMiscGamesCatalog(): Promise<TabSummary[]>;
+}
+
 export interface CatalogIndexerOptions {
   /** Number of /recent-tabs pages (30 tabs each) fetched during initial bootstrap */
   initialGameTabsPages?: number;
@@ -43,6 +54,7 @@ export class CatalogIndexer {
   private message: string | null = null;
   private gametabsPagesDone = 0;
   private gametabsPagesTarget = 0;
+  private vgjamPagesDone = 0;
   private activePromise: Promise<SyncStatusResponse> | null = null;
 
   constructor(
@@ -50,6 +62,8 @@ export class CatalogIndexer {
     private readonly gameTabs: IndexableGameTabs,
     private readonly nesGameTabs: IndexableNesGameTabs,
     options: CatalogIndexerOptions = {},
+    private readonly videoGameJam?: IndexableVideoGameJam,
+    private readonly gproTab?: IndexableGProTab,
   ) {
     this.initialGameTabsPages = options.initialGameTabsPages ?? 20;
     this.maxIncrementalPages = options.maxIncrementalPages ?? 5;
@@ -86,6 +100,38 @@ export class CatalogIndexer {
           pagesDone: nesState.pagesIndexed,
           pagesTarget: 1,
         },
+        ...(this.videoGameJam
+          ? (() => {
+              const vs = this.db.getSyncState(this.videoGameJam.name);
+              const totalSlugs = this.videoGameJam.getAllConsoleSlugs().length;
+              return [
+                {
+                  source: this.videoGameJam.name,
+                  count: this.db.countTabsBySource(this.videoGameJam.name),
+                  lastSyncedAt: vs.lastSyncedAt,
+                  pagesDone:
+                    this.state === 'syncing' && this.currentSource === this.videoGameJam.name
+                      ? this.vgjamPagesDone
+                      : vs.pagesIndexed,
+                  pagesTarget: totalSlugs,
+                },
+              ];
+            })()
+          : []),
+        ...(this.gproTab
+          ? (() => {
+              const gs = this.db.getSyncState(this.gproTab.name);
+              return [
+                {
+                  source: this.gproTab.name,
+                  count: this.db.countTabsBySource(this.gproTab.name),
+                  lastSyncedAt: gs.lastSyncedAt,
+                  pagesDone: gs.pagesIndexed,
+                  pagesTarget: 1,
+                },
+              ];
+            })()
+          : []),
       ],
     };
   }
@@ -108,9 +154,15 @@ export class CatalogIndexer {
   private async executeSync(options: { expandGameTabsPages?: number }): Promise<SyncStatusResponse> {
     const gtState = this.db.getSyncState(this.gameTabs.name);
     const nesState = this.db.getSyncState(this.nesGameTabs.name);
+    const vgState = this.videoGameJam ? this.db.getSyncState(this.videoGameJam.name) : null;
+    const gpState = this.gproTab ? this.db.getSyncState(this.gproTab.name) : null;
     const expandPages = options.expandGameTabsPages ?? 0;
 
-    const isInitial = !gtState.initialComplete || !nesState.initialComplete;
+    const isInitial =
+      !gtState.initialComplete ||
+      !nesState.initialComplete ||
+      Boolean(vgState && !vgState.initialComplete) ||
+      Boolean(gpState && !gpState.initialComplete);
     this.state = 'syncing';
     this.mode = isInitial && expandPages === 0 ? 'initial' : 'incremental';
     this.message = isInitial ? 'Indexing VGM tab catalogs…' : 'Checking for new tabs…';
@@ -218,6 +270,55 @@ export class CatalogIndexer {
     }
 
     this.currentSource = null;
+
+    // 3. Sync ALL VideoGameJam.com console pages on first run (polite <= 1 req/sec)
+    if (this.videoGameJam && vgState && !vgState.initialComplete) {
+      const slugs = this.videoGameJam.getAllConsoleSlugs();
+      const startedAt = new Date().toISOString();
+      let doneCount = 0;
+      try {
+        this.currentSource = this.videoGameJam.name;
+        this.vgjamPagesDone = 0;
+        for (const slug of slugs) {
+          this.message = `Indexing videogamejam.com (${slug} ${doneCount + 1}/${slugs.length})…`;
+          try {
+            const items = await this.videoGameJam.fetchConsoleCatalog(slug);
+            if (items.length > 0) addedTotal += this.db.upsertCatalogMetadata(items);
+          } catch (err) {
+            errors.push(`vgjam/${slug}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          doneCount += 1;
+          this.vgjamPagesDone = doneCount;
+          this.db.setSyncState(this.videoGameJam.name, {
+            initialComplete: doneCount >= slugs.length,
+            lastSyncedAt: startedAt,
+            pagesIndexed: doneCount,
+          });
+        }
+      } catch (err) {
+        errors.push(`${this.videoGameJam.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      this.currentSource = null;
+    }
+
+    // 4. Sync GProTab.net misc-computer-games listing once (respects robots.txt; 1 request)
+    if (this.gproTab && gpState && !gpState.initialComplete) {
+      try {
+        this.currentSource = this.gproTab.name;
+        this.message = 'Indexing gprotab.net Guitar Pro catalog…';
+        const items = await this.gproTab.fetchMiscGamesCatalog();
+        if (items.length > 0) addedTotal += this.db.upsertCatalogMetadata(items);
+        this.db.setSyncState(this.gproTab.name, {
+          initialComplete: true,
+          lastSyncedAt: new Date().toISOString(),
+          pagesIndexed: 1,
+        });
+      } catch (err) {
+        errors.push(`${this.gproTab.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      this.currentSource = null;
+    }
+
     if (errors.length > 0 && addedTotal === 0) {
       this.state = 'error';
       this.message = errors[0];

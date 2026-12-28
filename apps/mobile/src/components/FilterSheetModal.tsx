@@ -5,6 +5,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
@@ -33,6 +34,8 @@ interface FilterSheetModalProps {
   onSelectDifficulty: (val: DifficultyTier) => void;
   selectedSortLabel: string;
   onSelectSortLabel: (val: string) => void;
+  groupVersions: boolean;
+  onToggleGroupVersions: (val: boolean) => void;
   onReset: () => void;
 }
 
@@ -48,6 +51,8 @@ export function FilterSheetModal({
   onSelectDifficulty,
   selectedSortLabel,
   onSelectSortLabel,
+  groupVersions,
+  onToggleGroupVersions,
   onReset,
 }: FilterSheetModalProps) {
   const insets = useSafeAreaInsets();
@@ -118,6 +123,21 @@ export function FilterSheetModal({
 
             <Text style={styles.sectionLabel}>System / Console</Text>
             {renderChipGroup(consoleOptions, selectedConsole, onSelectConsole)}
+
+            <View style={styles.switchRow}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.switchTitle}>Group Versions</Text>
+                <Text style={styles.switchSub}>
+                  Collapse multiple arrangements of the same song into one card
+                </Text>
+              </View>
+              <Switch
+                value={groupVersions}
+                onValueChange={onToggleGroupVersions}
+                trackColor={{ false: darkPalette.border, true: darkPalette.accentSoft }}
+                thumbColor={groupVersions ? darkPalette.accent : darkPalette.textMuted}
+              />
+            </View>
           </ScrollView>
 
           <View style={styles.footer}>
@@ -207,6 +227,24 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: darkPalette.accent,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingTop: 10,
+    marginTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: darkPalette.border,
+  },
+  switchTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: darkPalette.text,
+  },
+  switchSub: {
+    fontSize: 11,
+    color: darkPalette.textMuted,
   },
   footer: {
     flexDirection: 'row',

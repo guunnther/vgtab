@@ -94,6 +94,23 @@ export function resolveApiAssetUrl(relativeOrAbsoluteUrl: string): string {
   return `${base}${relativeOrAbsoluteUrl.startsWith('/') ? '' : '/'}${relativeOrAbsoluteUrl}`;
 }
 
+/**
+ * Resolves downloadable score URLs safely across platforms.
+ * On Web, routes `gprotab.net` files through our SSRF-guarded `/api/proxy/gp/:id`
+ * endpoint so browser CORS never blocks the binary fetch.
+ */
+export function resolveScoreDownloadUrl(
+  tabId: string,
+  fileUrl: string | null | undefined,
+): string | null {
+  if (!fileUrl) return null;
+  if (Platform.OS === 'web' && /^https?:\/\/(www\.)?gprotab\.net\//i.test(fileUrl)) {
+    const base = customRemoteUrl ?? resolveDefaultRemoteUrl();
+    return `${base}/api/proxy/gp/${encodeURIComponent(tabId)}`;
+  }
+  return resolveApiAssetUrl(fileUrl);
+}
+
 export interface SearchTabsParams {
   q?: string;
   console?: string;
@@ -101,6 +118,7 @@ export interface SearchTabsParams {
   source?: string;
   series?: string;
   genre?: string;
+  composer?: string;
   difficulty?: DifficultyTier;
   sort?: TabSortOption;
   limit?: number;
@@ -122,6 +140,7 @@ export async function fetchTabs(params: SearchTabsParams = {}): Promise<TabsSear
   if (params.source && params.source !== 'All') qs.set('source', params.source);
   if (params.series) qs.set('series', params.series);
   if (params.genre) qs.set('genre', params.genre);
+  if (params.composer) qs.set('composer', params.composer);
   if (params.difficulty && params.difficulty !== 'All') qs.set('difficulty', params.difficulty);
   if (params.sort && params.sort !== 'default') qs.set('sort', params.sort);
   if (params.limit) qs.set('limit', String(params.limit));

@@ -83,6 +83,7 @@ export function parseNesTabPreBlock(
   game: string;
   songTitle: string;
   author: string;
+  composer: string | null;
   tuning: string;
   difficulty: number | null;
   qualityRating: number | null;
@@ -110,6 +111,7 @@ export function parseNesTabPreBlock(
   let game = fallback.game;
   let songTitle = fallback.songTitle;
   let author = fallback.author;
+  let composer: string | null = null;
   let tuning = 'Standard (E A D G B E)';
   let difficulty: number | null = null;
   let qualityRating: number | null = null;
@@ -129,6 +131,11 @@ export function parseNesTabPreBlock(
     const tabbedMatch = line.match(/^\s*(?:Tabbed\s+by|Arranged\s+by|Author):\s*(.+)$/i);
     if (tabbedMatch && tabbedMatch[1].trim() && author === 'Community') {
       author = tabbedMatch[1].trim();
+      continue;
+    }
+    const composerMatch = line.match(/^\s*(?:Composed\s+by|Composer|Music\s+by):\s*(.+)$/i);
+    if (composerMatch && composerMatch[1].trim()) {
+      composer = composerMatch[1].trim();
       continue;
     }
     const difficultyMatch = line.match(/^\s*Difficulty:\s*(.+)$/i);
@@ -151,7 +158,7 @@ export function parseNesTabPreBlock(
     }
   }
 
-  return { game, songTitle, author, tuning, difficulty, qualityRating, rawContent };
+  return { game, songTitle, author, composer, tuning, difficulty, qualityRating, rawContent };
 }
 
 /**
@@ -192,6 +199,7 @@ export function parseNesPostHtml(
     console: 'NES',
     songTitle: parsed.songTitle,
     author: finalAuthor,
+    composer: parsed.composer,
     tuning: parsed.tuning,
     format: 'ascii',
     difficulty: parsed.difficulty,

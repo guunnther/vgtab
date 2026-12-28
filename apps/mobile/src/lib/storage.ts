@@ -2,9 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import type { UnifiedTab } from '@vgtab/shared';
+import type { PracticeRecord, Setlist } from './repertoireHelpers';
 
 const FAVORITES_KEY = 'vgtab:favorites:v1';
 const IMPORTS_KEY = 'vgtab:imports:v1';
+const SETLISTS_KEY = 'vgtab:setlists:v1';
+const PRACTICE_LOG_KEY = 'vgtab:practice-log:v1';
 const BINARY_PREFIX = 'vgtab:binary:v1:';
 
 export interface StoredTabRecord {
@@ -149,4 +152,34 @@ export async function saveStoredImports(
   records: Record<string, StoredTabRecord>,
 ): Promise<void> {
   await AsyncStorage.setItem(IMPORTS_KEY, JSON.stringify(records));
+}
+
+export async function loadStoredSetlists(): Promise<Record<string, Setlist>> {
+  try {
+    const raw = await AsyncStorage.getItem(SETLISTS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, Setlist>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveStoredSetlists(
+  records: Record<string, Setlist>,
+): Promise<void> {
+  await AsyncStorage.setItem(SETLISTS_KEY, JSON.stringify(records));
+}
+
+export async function loadStoredPracticeLog(): Promise<Record<string, PracticeRecord>> {
+  try {
+    const raw = await AsyncStorage.getItem(PRACTICE_LOG_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, PracticeRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveStoredPracticeLog(
+  records: Record<string, PracticeRecord>,
+): Promise<void> {
+  await AsyncStorage.setItem(PRACTICE_LOG_KEY, JSON.stringify(records));
 }

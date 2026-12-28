@@ -10,12 +10,15 @@ export interface SynthCursorState {
 
 export interface HiddenSynthBridgeHandle {
   playPause: () => void;
+  pause: () => void;
   stop: () => void;
   seekTime: (ms: number) => void;
   setLoop: (loop: boolean) => void;
+  setLoopRange: (startBar: number | null, endBar: number | null) => void;
   setMetronome: (on: boolean) => void;
   setCountIn: (on: boolean) => void;
   setSpeed: (speed: number) => void;
+  exportScore: (format: 'gp' | 'mid' | 'tex') => Promise<string>;
 }
 
 export interface HiddenSynthBridgeProps {

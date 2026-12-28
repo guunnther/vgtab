@@ -2,14 +2,17 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  COMPOSER_CATALOG,
   DIFFICULTY_ESTIMATOR_VERSION,
   GENRE_CATALOG,
   SERIES_CATALOG,
   estimateAsciiDifficulty,
+  getComposerById,
   getDifficultyRangeForTier,
   getGenreById,
   getSeriesById,
   isGuitarProFormat,
+  matchesComposer,
   matchesGenre,
   matchesSeries,
   scoreSearchMatch,
@@ -33,6 +36,7 @@ interface TabRow {
   console: string;
   song_title: string;
   author: string;
+  composer: string | null;
   tuning: string;
   format: UnifiedTab['format'];
   difficulty: number | null;
@@ -53,6 +57,7 @@ interface TabSummaryRow {
   console: string;
   song_title: string;
   author: string;
+  composer: string | null;
   tuning: string;
   format: UnifiedTab['format'];
   difficulty: number | null;
@@ -144,6 +149,9 @@ export class TabCacheDB {
     if (!colNames.has('quality_rating')) {
       this.db.exec('ALTER TABLE tabs ADD COLUMN quality_rating REAL');
     }
+    if (!colNames.has('composer')) {
+      this.db.exec('ALTER TABLE tabs ADD COLUMN composer TEXT');
+    }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_difficulty ON tabs(difficulty)');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_quality ON tabs(quality_rating)');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_tabs_console_nc ON tabs(console COLLATE NOCASE)');
@@ -159,6 +167,7 @@ export class TabCacheDB {
       console: row.console,
       songTitle: row.song_title,
       author: row.author,
+      composer: row.composer ?? null,
       tuning: row.tuning,
       format: row.format,
       difficulty: row.difficulty ?? null,
@@ -174,10 +183,10 @@ export class TabCacheDB {
     const now = Math.floor(Date.now() / 1000);
     const stmt = this.db.prepare(`
       INSERT INTO tabs (
-        id, source, source_url, game, console, song_title, author, tuning,
+        id, source, source_url, game, console, song_title, author, composer, tuning,
         format, difficulty, difficulty_estimated, estimator_version, quality_rating, raw_content, file_url, fetched_at, expires_at
       ) VALUES (
-        @id, @source, @source_url, @game, @console, @song_title, @author, @tuning,
+        @id, @source, @source_url, @game, @console, @song_title, @author, @composer, @tuning,
         @format, @difficulty, @difficulty_estimated, @estimator_version, @quality_rating, @raw_content, @file_url, @fetched_at, @expires_at
       )
       ON CONFLICT(id) DO UPDATE SET
@@ -187,6 +196,7 @@ export class TabCacheDB {
         console = excluded.console,
         song_title = excluded.song_title,
         author = excluded.author,
+        composer = COALESCE(excluded.composer, tabs.composer),
         tuning = CASE
           WHEN excluded.tuning != '' AND (
             excluded.raw_content IS NOT NULL
@@ -231,6 +241,7 @@ export class TabCacheDB {
       console: tab.console,
       song_title: tab.songTitle,
       author: tab.author,
+      composer: tab.composer ?? null,
       tuning: tab.tuning,
       format: tab.format,
       difficulty: tab.difficulty ?? null,
@@ -466,6 +477,7 @@ export class TabCacheDB {
     source?: string;
     series?: string;
     genre?: string;
+    composer?: string;
     difficulty?: DifficultyTier;
     minDifficulty?: number;
     maxDifficulty?: number;
@@ -507,7 +519,8 @@ export class TabCacheDB {
     const hasQuery = Boolean(params.q && params.q.trim());
     const seriesDef = params.series ? getSeriesById(params.series) : undefined;
     const genreDef = params.genre ? getGenreById(params.genre) : undefined;
-    const needsTsFilter = hasQuery || Boolean(seriesDef) || Boolean(genreDef);
+    const composerDef = params.composer ? getComposerById(params.composer) : undefined;
+    const needsTsFilter = hasQuery || Boolean(seriesDef) || Boolean(genreDef) || Boolean(composerDef);
 
     const tierRange = params.difficulty
       ? getDifficultyRangeForTier(params.difficulty)
@@ -546,6 +559,7 @@ export class TabCacheDB {
       console: row.console,
       songTitle: row.song_title,
       author: row.author,
+      composer: row.composer ?? null,
       tuning: row.tuning,
       format: row.format,
       difficulty: row.difficulty ?? null,
@@ -564,7 +578,7 @@ export class TabCacheDB {
 
       const rows = this.db
         .prepare(
-          `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url,
+          `SELECT id, source, source_url, game, console, song_title, author, composer, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url,
                   (raw_content IS NOT NULL AND raw_content != '') AS has_raw
            FROM tabs ${whereSql} ORDER BY ${orderSql} LIMIT ? OFFSET ?`,
         )
@@ -577,7 +591,7 @@ export class TabCacheDB {
     // Lenient / fuzzy search & series/genre filters in pure TS
     const candidates = this.db
       .prepare(
-        `SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url,
+        `SELECT id, source, source_url, game, console, song_title, author, composer, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url,
                 (raw_content IS NOT NULL AND raw_content != '') AS has_raw
          FROM tabs ${whereSql} ORDER BY ${orderSql}`,
       )
@@ -589,6 +603,7 @@ export class TabCacheDB {
       const tab = mapRow(row);
       if (seriesDef && !matchesSeries(tab, seriesDef)) continue;
       if (genreDef && !matchesGenre(tab, genreDef)) continue;
+      if (composerDef && !matchesComposer(tab, composerDef)) continue;
       if (hasQuery) {
         const score = scoreSearchMatch(query, tab);
         if (score <= 0) continue;
@@ -623,12 +638,14 @@ export class TabCacheDB {
     const series: Record<string, number> = {};
     const genres: Record<string, number> = {};
     const consoles: Record<string, number> = {};
+    const composers: Record<string, number> = {};
     for (const s of SERIES_CATALOG) series[s.id] = 0;
     for (const g of GENRE_CATALOG) genres[g.id] = 0;
+    for (const c of COMPOSER_CATALOG) composers[c.id] = 0;
 
     const rows = this.db
       .prepare(
-        'SELECT id, source, source_url, game, console, song_title, author, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url FROM tabs',
+        'SELECT id, source, source_url, game, console, song_title, author, composer, tuning, format, difficulty, difficulty_estimated, estimator_version, quality_rating, file_url FROM tabs',
       )
       .all() as Array<Omit<TabSummaryRow, 'has_raw'>>;
 
@@ -643,6 +660,7 @@ export class TabCacheDB {
         console: row.console,
         songTitle: row.song_title,
         author: row.author,
+        composer: row.composer ?? null,
         tuning: row.tuning,
         format: row.format,
         difficulty: row.difficulty ?? null,
@@ -658,9 +676,12 @@ export class TabCacheDB {
       for (const g of GENRE_CATALOG) {
         if (matchesGenre(summary, g)) genres[g.id] += 1;
       }
+      for (const c of COMPOSER_CATALOG) {
+        if (matchesComposer(summary, c)) composers[c.id] += 1;
+      }
     }
 
-    return { series, genres, consoles };
+    return { series, genres, consoles, composers };
   }
 
   close(): void {

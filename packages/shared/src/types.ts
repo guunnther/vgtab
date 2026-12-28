@@ -1,6 +1,16 @@
 import { CONSOLE_CATALOG } from './catalog';
 
-export type TabFormat = 'ascii' | 'gp3' | 'gp4' | 'gp5' | 'gpx' | 'gp';
+export type TabFormat =
+  | 'ascii'
+  | 'gp3'
+  | 'gp4'
+  | 'gp5'
+  | 'gpx'
+  | 'gp'
+  | 'musicxml'
+  | 'mxl'
+  | 'capx'
+  | 'tex';
 
 export type TabSortOption =
   | 'default'
@@ -18,6 +28,7 @@ export interface UnifiedTab {
   console: string;
   songTitle: string;
   author: string;
+  composer?: string | null;
   tuning: string;
   format: TabFormat;
   /** Normalized 1.0–5.0 difficulty rating (null when source has no rating) */
@@ -54,6 +65,7 @@ export interface DiscoveryCountsResponse {
   series: Record<string, number>;
   genres: Record<string, number>;
   consoles: Record<string, number>;
+  composers: Record<string, number>;
 }
 
 export interface TabsSearchResponse {
@@ -103,8 +115,24 @@ export type TabBlock = TextBlock | StaffBlock;
 
 export const GUITAR_PRO_FORMATS: readonly TabFormat[] = ['gp3', 'gp4', 'gp5', 'gpx', 'gp'];
 
+export const ALPHA_TAB_FORMATS: readonly TabFormat[] = [
+  ...GUITAR_PRO_FORMATS,
+  'musicxml',
+  'mxl',
+  'capx',
+  'tex',
+];
+
+export function isAlphaTabScoreFormat(format: TabFormat): boolean {
+  return ALPHA_TAB_FORMATS.includes(format);
+}
+
+/**
+ * Returns true for any non-ASCII score format routed to `GuitarProViewer` / alphaTab
+ * (Guitar Pro `.gp3/.gp4/.gp5/.gpx/.gp`, MusicXML `.musicxml/.xml/.mxl`, Capella `.capx`, and alphaTex `.tex`).
+ */
 export function isGuitarProFormat(format: TabFormat): boolean {
-  return GUITAR_PRO_FORMATS.includes(format);
+  return isAlphaTabScoreFormat(format);
 }
 
 /**

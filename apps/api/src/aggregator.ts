@@ -24,6 +24,7 @@ export interface AggregateSearchParams {
   source?: string;
   series?: string;
   genre?: string;
+  composer?: string;
   difficulty?: DifficultyTier;
   minDifficulty?: number;
   maxDifficulty?: number;
@@ -124,6 +125,7 @@ export class TabAggregator {
         source: params.source,
         series: params.series,
         genre: params.genre,
+        composer: params.composer,
         difficulty: params.difficulty,
         minDifficulty: params.minDifficulty,
         maxDifficulty: params.maxDifficulty,
@@ -235,6 +237,7 @@ export class TabAggregator {
       source: params.source,
       series: params.series,
       genre: params.genre,
+      composer: params.composer,
       difficulty: params.difficulty,
       minDifficulty: params.minDifficulty,
       maxDifficulty: params.maxDifficulty,
@@ -301,6 +304,8 @@ export class TabAggregator {
     const targetAdapter = this.adapters.find((adapter) => {
       if (id.startsWith('gametabs:')) return adapter.name === 'gametabs.net';
       if (id.startsWith('nesgametabs:')) return adapter.name === 'nesgametabs.com';
+      if (id.startsWith('vgjam:')) return adapter.name === 'videogamejam.com';
+      if (id.startsWith('gprotab:')) return adapter.name === 'gprotab.net';
       return false;
     });
 

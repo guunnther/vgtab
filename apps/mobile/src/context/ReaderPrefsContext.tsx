@@ -9,6 +9,7 @@ interface PersistedPrefs {
   isDarkMode: boolean;
   keepAwake: boolean;
   autoScrollSpeed: number;
+  isLeftHanded: boolean;
 }
 
 const DEFAULT_PREFS: PersistedPrefs = {
@@ -16,6 +17,7 @@ const DEFAULT_PREFS: PersistedPrefs = {
   isDarkMode: true,
   keepAwake: false,
   autoScrollSpeed: 32,
+  isLeftHanded: false,
 };
 
 interface ReaderPrefsContextValue extends PersistedPrefs {
@@ -25,6 +27,7 @@ interface ReaderPrefsContextValue extends PersistedPrefs {
   decrementFontSize: () => void;
   toggleDarkMode: () => void;
   toggleKeepAwake: () => void;
+  toggleLeftHanded: () => void;
   setAutoScrollSpeed: (speed: number) => void;
 }
 
@@ -57,6 +60,10 @@ export function ReaderPrefsProvider({ children }: { children: React.ReactNode })
             typeof parsed.autoScrollSpeed === 'number'
               ? Math.min(120, Math.max(8, parsed.autoScrollSpeed))
               : DEFAULT_PREFS.autoScrollSpeed,
+          isLeftHanded:
+            typeof parsed.isLeftHanded === 'boolean'
+              ? parsed.isLeftHanded
+              : DEFAULT_PREFS.isLeftHanded,
         });
       })
       .catch(() => undefined)
@@ -85,6 +92,7 @@ export function ReaderPrefsProvider({ children }: { children: React.ReactNode })
         setPrefs((p) => ({ ...p, fontSize: Math.max(9, p.fontSize - 1) })),
       toggleDarkMode: () => setPrefs((p) => ({ ...p, isDarkMode: !p.isDarkMode })),
       toggleKeepAwake: () => setPrefs((p) => ({ ...p, keepAwake: !p.keepAwake })),
+      toggleLeftHanded: () => setPrefs((p) => ({ ...p, isLeftHanded: !p.isLeftHanded })),
       setAutoScrollSpeed: (speed) =>
         setPrefs((p) => ({
           ...p,

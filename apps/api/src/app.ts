@@ -3,11 +3,22 @@ import { cors } from 'hono/cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GameTabsAdapter } from './adapters/gametabs';
+import { GProTabAdapter } from './adapters/gprotab';
 import { getAllLocalFixtureTabs, LocalFixturesAdapter } from './adapters/localFixtures';
 import { NesGameTabsAdapter } from './adapters/nesgametabs';
+import { VideoGameJamAdapter } from './adapters/videogamejam';
 import { TabAggregator } from './aggregator';
 import { TabCacheDB } from './db';
 import { CatalogIndexer } from './indexer';
+import { HostRateLimiter, politeFetch } from './rateLimiter';
+
+const ALLOWED_GP_PROXY_HOSTS = new Set([
+  'gprotab.net',
+  'www.gprotab.net',
+  'gametabs.net',
+  'www.gametabs.net',
+]);
+const MAX_PROXY_GP_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export interface CreateAppOptions {
   dbPath?: string;
@@ -28,18 +39,28 @@ export function createApp(options: CreateAppOptions = {}) {
   // Compute estimated difficulty locally for any already-cached ASCII tabs missing community votes
   db.backfillEstimatedDifficulties();
 
+  const sharedLimiter = new HostRateLimiter();
   const gameTabsAdapter = new GameTabsAdapter();
   const nesGameTabsAdapter = new NesGameTabsAdapter();
+  const videoGameJamAdapter = new VideoGameJamAdapter(sharedLimiter);
+  const gproTabAdapter = new GProTabAdapter(sharedLimiter);
 
   const aggregator = new TabAggregator(db, [
     new LocalFixturesAdapter(),
     gameTabsAdapter,
     nesGameTabsAdapter,
+    videoGameJamAdapter,
+    gproTabAdapter,
   ]);
 
-  const indexer = new CatalogIndexer(db, gameTabsAdapter, nesGameTabsAdapter, {
-    initialGameTabsPages: options.initialGameTabsPages ?? 20,
-  });
+  const indexer = new CatalogIndexer(
+    db,
+    gameTabsAdapter,
+    nesGameTabsAdapter,
+    { initialGameTabsPages: options.initialGameTabsPages ?? 20 },
+    videoGameJamAdapter,
+    gproTabAdapter,
+  );
 
   if (options.autoSync !== false) {
     // Non-blocking background sync: first startup indexes catalog politely;
@@ -78,6 +99,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const source = c.req.query('source');
     const series = c.req.query('series');
     const genre = c.req.query('genre');
+    const composer = c.req.query('composer');
     const difficulty = c.req.query('difficulty') as
       | 'All'
       | 'Beginner'
@@ -107,6 +129,7 @@ export function createApp(options: CreateAppOptions = {}) {
       source,
       series,
       genre,
+      composer,
       difficulty,
       minDifficulty: Number.isFinite(minDifficulty) ? minDifficulty : undefined,
       maxDifficulty: Number.isFinite(maxDifficulty) ? maxDifficulty : undefined,
@@ -170,6 +193,64 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     void indexer.runSync({ expandGameTabsPages });
     return c.json(indexer.getStatus(), 202);
+  });
+
+  // Safe SSRF-guarded GP proxy for Expo Web CORS (strictly allowlisted cached rows only)
+  app.get('/api/proxy/gp/:id', async (c) => {
+    let rawId: string;
+    try {
+      rawId = decodeURIComponent(c.req.param('id'));
+    } catch {
+      return c.json({ error: 'Malformed tab id encoding' }, 400);
+    }
+
+    const cached = db.getTab(rawId, true);
+    const fileUrl = cached?.tab.fileUrl;
+    if (!fileUrl) {
+      return c.json({ error: 'No cached downloadable file for this tab id' }, 404);
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(fileUrl);
+    } catch {
+      return c.json({ error: 'Invalid stored file URL' }, 400);
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      !ALLOWED_GP_PROXY_HOSTS.has(host) ||
+      /^\/uploads(\/|$)/i.test(parsed.pathname)
+    ) {
+      return c.json({ error: 'Stored file URL host or path not allowed' }, 403);
+    }
+
+    try {
+      const upstream = await politeFetch(parsed.toString(), {}, sharedLimiter);
+      const lenHeader = Number(upstream.headers.get('content-length') ?? 0);
+      if (lenHeader > MAX_PROXY_GP_BYTES) {
+        return c.json({ error: 'Upstream file exceeds 10 MB limit' }, 413);
+      }
+      const buf = await upstream.arrayBuffer();
+      if (buf.byteLength > MAX_PROXY_GP_BYTES) {
+        return c.json({ error: 'Upstream file exceeds 10 MB limit' }, 413);
+      }
+      const disposition = upstream.headers.get('content-disposition');
+      return new Response(buf, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=3600',
+          ...(disposition ? { 'Content-Disposition': disposition } : {}),
+        },
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Upstream fetch failed' },
+        502,
+      );
+    }
   });
 
   app.get('/api/fixtures/:filename', (c) => {

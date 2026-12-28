@@ -408,6 +408,7 @@ export function parseNesPreBlock(
   game: string;
   songTitle: string;
   author: string;
+  composer: string | null;
   tuning: string;
   difficulty: number | null;
   qualityRating: number | null;
@@ -431,6 +432,7 @@ export function parseNesPreBlock(
   if (!rawContent.trim()) return null;
 
   let { game, songTitle, author } = fallback;
+  let composer: string | null = null;
   let tuning = 'Standard (E A D G B E)';
   let difficulty: number | null = null;
   let qualityRating: number | null = null;
@@ -442,6 +444,8 @@ export function parseNesPreBlock(
     if (sm) songTitle = sm[1].trim();
     const am = line.match(/^\s*(?:Tabbed\s+by|Arranged\s+by|Author):\s*(.+)$/i);
     if (am && author === 'Community') author = am[1].trim();
+    const cm = line.match(/^\s*(?:Composed\s+by|Composer|Music\s+by):\s*(.+)$/i);
+    if (cm && !composer) composer = cm[1].trim();
     const dm = line.match(/^\s*Difficulty:\s*(.+)$/i);
     if (dm) difficulty = normalizeDifficulty(dm[1].trim());
     const qm = line.match(/^\s*(?:Quality|Rating):\s*(.+)$/i);
@@ -451,5 +455,5 @@ export function parseNesPreBlock(
     else if (/^\s*Capo\s+on\s+/i.test(line)) tuning = `Standard (E A D G B E) — ${line.trim()}`;
   }
 
-  return { game, songTitle, author, tuning, difficulty, qualityRating, rawContent };
+  return { game, songTitle, author, composer, tuning, difficulty, qualityRating, rawContent };
 }

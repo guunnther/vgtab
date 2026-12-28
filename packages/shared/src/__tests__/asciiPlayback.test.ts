@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   compileAsciiToAlphaTex,
   extractPlaybackMetadata,
+  getSoundingNotesAtBarProgress,
+  interpolateAnchorProgress,
 } from '../asciiPlayback';
 
 describe('asciiPlayback compiler', () => {
@@ -76,5 +78,95 @@ describe('asciiPlayback compiler', () => {
       expect(compiled.barToStaffMap[i].startCol).toBe(compiled.barToStaffMap[i - 1].endCol);
       expect(compiled.barToStaffMap[i].endCol).toBeGreaterThan(compiled.barToStaffMap[i].startCol);
     }
+  });
+
+  it('computes contiguous BarStaffMapping startMs and durationMs timestamps matching BPM', () => {
+    const raw = [
+      'Tempo: 120 BPM',
+      'e|---0--2--3--5--|---7--5--3--2--|',
+      'B|---------------|---------------|',
+      'G|---------------|---------------|',
+      'D|---------------|---------------|',
+      'A|---------------|---------------|',
+      'E|---------------|---------------|',
+    ].join('\n');
+
+    const at120 = compileAsciiToAlphaTex(raw, { bpmOverride: 120 });
+    const at60 = compileAsciiToAlphaTex(raw, { bpmOverride: 60 });
+
+    expect(at120.barToStaffMap.length).toBeGreaterThanOrEqual(2);
+    expect(at120.barToStaffMap[0].startMs).toBe(0);
+
+    let sumMs120 = 0;
+    for (let i = 0; i < at120.barToStaffMap.length; i++) {
+      const m = at120.barToStaffMap[i];
+      expect(m.durationMs).toBeGreaterThan(0);
+      expect(m.startMs).toBeCloseTo(sumMs120, 6);
+      sumMs120 += m.durationMs;
+    }
+    expect(sumMs120).toBeCloseTo(at120.estimatedDurationSec * 1000, -2);
+
+    // Halving BPM must double every bar's startMs and durationMs exactly
+    expect(at60.barToStaffMap.length).toBe(at120.barToStaffMap.length);
+    for (let i = 0; i < at120.barToStaffMap.length; i++) {
+      expect(at60.barToStaffMap[i].startMs).toBeCloseTo(at120.barToStaffMap[i].startMs * 2, 6);
+      expect(at60.barToStaffMap[i].durationMs).toBeCloseTo(at120.barToStaffMap[i].durationMs * 2, 6);
+    }
+  });
+
+  it('inverts anchors with interpolateAnchorProgress and looks up sounding notes', () => {
+    const anchors = [
+      { progress: 0, col: 2 },
+      { progress: 0.5, col: 10 },
+      { progress: 1, col: 18 },
+    ];
+    expect(interpolateAnchorProgress(anchors, 0)).toBe(0);
+    expect(interpolateAnchorProgress(anchors, 6)).toBeCloseTo(0.25, 4);
+    expect(interpolateAnchorProgress(anchors, 14)).toBeCloseTo(0.75, 4);
+    expect(interpolateAnchorProgress(anchors, 30)).toBe(1);
+    expect(
+      interpolateAnchorProgress(
+        [
+          { progress: 0.2, col: 5 },
+          { progress: 0.8, col: 5 },
+        ],
+        5,
+      ),
+    ).toBeCloseTo(0.2, 4);
+
+    const measure = {
+      staffIndex: 0,
+      measureIndex: 0,
+      width: 16,
+      events: [
+        {
+          columnIndex: 0,
+          durationDenom: 4 as const,
+          sixteenthUnits: 4,
+          isRest: true,
+          notes: [],
+        },
+        {
+          columnIndex: 4,
+          durationDenom: 4 as const,
+          sixteenthUnits: 4,
+          isRest: false,
+          notes: [{ stringIndex: 0, alphaString: 1, fret: 5, technique: 'normal' as const }],
+        },
+        {
+          columnIndex: 8,
+          durationDenom: 2 as const,
+          sixteenthUnits: 8,
+          isRest: false,
+          notes: [{ stringIndex: 1, alphaString: 2, fret: 7, technique: 'harmonic' as const }],
+        },
+      ],
+    };
+
+    expect(getSoundingNotesAtBarProgress(undefined, 0.5)).toEqual([]);
+    expect(getSoundingNotesAtBarProgress(measure, 0.1)).toEqual([]);
+    expect(getSoundingNotesAtBarProgress(measure, 0.3)[0]?.fret).toBe(5);
+    expect(getSoundingNotesAtBarProgress(measure, 0.8)[0]?.fret).toBe(7);
+    expect(getSoundingNotesAtBarProgress(measure, 1.0)[0]?.fret).toBe(7);
   });
 });

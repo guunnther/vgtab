@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
+  COMPOSER_CATALOG,
   CONSOLE_CATALOG,
   GENRE_CATALOG,
   SERIES_CATALOG,
@@ -196,6 +197,65 @@ export function GenresGrid({
               <Text style={[styles.genreCount, { color: genre.accentColor }]}>
                 {count > 0 ? `${count} cached` : 'Explore'}
               </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </ScrollView>
+  );
+}
+
+interface ComposersGridProps {
+  numColumns: number;
+  composerCounts: Record<string, number>;
+  onSelectComposer: (composerId: string) => void;
+}
+
+export function ComposersGrid({
+  numColumns,
+  composerCounts,
+  onSelectComposer,
+}: ComposersGridProps) {
+  const cardWidth =
+    numColumns >= 4 ? '23.5%' : numColumns === 3 ? '31.5%' : '48%';
+
+  return (
+    <ScrollView
+      contentContainerStyle={styles.gridWrap}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.sectionHint}>
+        Browse arrangements by iconic video game composers.
+      </Text>
+      <View style={styles.grid}>
+        {COMPOSER_CATALOG.map((comp) => {
+          const count = composerCounts[comp.id] ?? 0;
+          return (
+            <Pressable
+              key={comp.id}
+              onPress={() => onSelectComposer(comp.id)}
+              style={({ pressed }) => [
+                styles.seriesCard,
+                { width: cardWidth },
+                pressed && styles.pressed,
+              ]}
+            >
+              <View
+                style={[styles.accentStripe, { backgroundColor: comp.accentColor }]}
+              />
+              <View style={styles.seriesBody}>
+                <Text style={styles.cardTitle} numberOfLines={2}>
+                  {comp.name}
+                </Text>
+                <Text style={styles.cardMeta} numberOfLines={1}>
+                  {count > 0 ? `${count} cached tabs` : 'Browse'}
+                </Text>
+              </View>
+              <Ionicons
+                name="person-outline"
+                size={15}
+                color={comp.accentColor}
+              />
             </Pressable>
           );
         })}

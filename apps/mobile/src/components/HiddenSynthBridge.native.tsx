@@ -40,6 +40,21 @@ export const HiddenSynthBridge = forwardRef<
 ) {
   const webViewRef = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
+  const lastLoopRef = useRef<{ startBar: number; endBar: number } | null>(null);
+  const pendingExportsRef = useRef<
+    Map<string, { resolve: (data: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>
+  >(new Map());
+
+  useEffect(() => {
+    const pending = pendingExportsRef.current;
+    return () => {
+      for (const [, entry] of pending) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error('Audio bridge unmounted before export completed.'));
+      }
+      pending.clear();
+    };
+  }, []);
 
   const inlineHtml = useMemo(
     () => buildAlphaTabHtml(true, { headless: true }),
@@ -55,12 +70,32 @@ export const HiddenSynthBridge = forwardRef<
 
   useImperativeHandle(ref, () => ({
     playPause: () => send({ type: 'playPause' }),
+    pause: () => send({ type: 'pause' }),
     stop: () => send({ type: 'stop' }),
     seekTime: (ms: number) => send({ type: 'seekTime', payload: Math.max(0, ms) }),
     setLoop: (v: boolean) => send({ type: 'setLoop', payload: v }),
+    setLoopRange: (startBar: number | null, endBar: number | null) => {
+      lastLoopRef.current =
+        startBar !== null && endBar !== null ? { startBar, endBar } : null;
+      send({ type: 'setLoopRange', startBar, endBar });
+    },
     setMetronome: (v: boolean) => send({ type: 'setMetronome', payload: v }),
     setCountIn: (v: boolean) => send({ type: 'setCountIn', payload: v }),
     setSpeed: (v: number) => send({ type: 'setSpeed', payload: v }),
+    exportScore: (format: 'gp' | 'mid' | 'tex') =>
+      new Promise<string>((resolve, reject) => {
+        if (!ready) {
+          reject(new Error('Score engine is still loading.'));
+          return;
+        }
+        const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const timer = setTimeout(() => {
+          pendingExportsRef.current.delete(requestId);
+          reject(new Error('Export timed out.'));
+        }, 15_000);
+        pendingExportsRef.current.set(requestId, { resolve, reject, timer });
+        send({ type: 'exportScore', requestId, format });
+      }),
   }));
 
   useEffect(() => {
@@ -96,10 +131,32 @@ export const HiddenSynthBridge = forwardRef<
           totalBars?: number;
           currentTime?: number;
           endTime?: number;
+          requestId?: string;
+          base64?: string;
+          text?: string;
+          error?: string;
           message?: string;
         };
         if (msg.type === 'ready') setReady(true);
-        else if (msg.type === 'playerReady') onPlayerReady?.(true);
+        else if (msg.type === 'exported' && msg.requestId) {
+          const entry = pendingExportsRef.current.get(msg.requestId);
+          if (entry) {
+            clearTimeout(entry.timer);
+            pendingExportsRef.current.delete(msg.requestId);
+            if (msg.error) entry.reject(new Error(msg.error));
+            else entry.resolve(msg.text ?? msg.base64 ?? '');
+          }
+        }
+        else if (msg.type === 'playerReady') {
+          if (lastLoopRef.current) {
+            send({
+              type: 'setLoopRange',
+              startBar: lastLoopRef.current.startBar,
+              endBar: lastLoopRef.current.endBar,
+            });
+          }
+          onPlayerReady?.(true);
+        }
         else if (msg.type === 'playerState') onPlayingChange?.(Boolean(msg.playing));
         else if (msg.type === 'barChanged') onBarChange?.(msg.barIndex ?? -1);
         else if (msg.type === 'position') {
@@ -120,7 +177,7 @@ export const HiddenSynthBridge = forwardRef<
         // Ignore malformed messages
       }
     },
-    [onPlayerReady, onPlayingChange, onBarChange, onPositionChange, onCursorChange, onError],
+    [send, onPlayerReady, onPlayingChange, onBarChange, onPositionChange, onCursorChange, onError],
   );
 
   if (!alphaTex) return null;

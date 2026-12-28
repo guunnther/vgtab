@@ -4,6 +4,7 @@ import React, {
   useImperativeHandle,
   useRef,
 } from 'react';
+import { uint8ToBase64 } from '@/lib/exportFile';
 import type {
   HiddenSynthBridgeHandle,
   HiddenSynthBridgeProps,
@@ -38,23 +39,29 @@ export const HiddenSynthBridge = forwardRef<
   const barDurationsRef = useRef<number[]>([]);
   const totalTicksRef = useRef<number>(0);
   const lastEndTimeRef = useRef<number>(0);
+  const loopingRef = useRef<boolean>(looping);
+  const hasRangeRef = useRef<boolean>(false);
 
   latestTexRef.current = alphaTex;
+  loopingRef.current = looping;
 
   useImperativeHandle(ref, () => ({
     playPause: () => apiRef.current?.playPause(),
+    pause: () => apiRef.current?.pause(),
     stop: () => {
       apiRef.current?.stop();
-      onBarChange?.(-1);
-      onCursorChange?.({
-        currentTime: 0,
-        endTime: lastEndTimeRef.current,
-        barIndex: -1,
-        barProgress: 0,
-        barDurationMs: 2000,
-        playbackSpeed: apiRef.current?.playbackSpeed ?? 1,
-        totalBars: barStartsRef.current.length,
-      });
+      if (!hasRangeRef.current) {
+        onBarChange?.(-1);
+        onCursorChange?.({
+          currentTime: 0,
+          endTime: lastEndTimeRef.current,
+          barIndex: -1,
+          barProgress: 0,
+          barDurationMs: 2000,
+          playbackSpeed: apiRef.current?.playbackSpeed ?? 1,
+          totalBars: barStartsRef.current.length,
+        });
+      }
     },
     seekTime: (ms: number) => {
       if (apiRef.current) {
@@ -62,7 +69,47 @@ export const HiddenSynthBridge = forwardRef<
       }
     },
     setLoop: (v: boolean) => {
-      if (apiRef.current) apiRef.current.isLooping = v;
+      loopingRef.current = v;
+      if (apiRef.current && !hasRangeRef.current) apiRef.current.isLooping = v;
+    },
+    setLoopRange: (startBar: number | null, endBar: number | null) => {
+      const api = apiRef.current;
+      if (!api) return;
+      const starts = barStartsRef.current;
+      if (startBar === null || endBar === null || starts.length === 0) {
+        hasRangeRef.current = false;
+        api.playbackRange = null;
+        api.isLooping = loopingRef.current;
+        return;
+      }
+      let a = Math.max(0, Math.min(starts.length - 1, Math.floor(startBar)));
+      let b = Math.max(0, Math.min(starts.length - 1, Math.floor(endBar)));
+      if (b < a) [a, b] = [b, a];
+      const startTick = starts[a] || 0;
+      const endTick =
+        b + 1 < starts.length
+          ? starts[b + 1]
+          : Math.max(totalTicksRef.current, startTick + (barDurationsRef.current[b] || 3840));
+      hasRangeRef.current = true;
+      api.playbackRange = { startTick, endTick };
+      api.isLooping = true;
+      const totalTicks = Math.max(1, totalTicksRef.current || endTick);
+      const endTime = lastEndTimeRef.current;
+      const spanTicks = Math.max(1, endTick - startTick);
+      const estStartMs = endTime > 0 ? (startTick / totalTicks) * endTime : 0;
+      const barSpan =
+        a + 1 < starts.length
+          ? Math.max(1, starts[a + 1] - startTick)
+          : Math.max(1, barDurationsRef.current[a] || spanTicks);
+      onCursorChange?.({
+        currentTime: estStartMs,
+        endTime,
+        barIndex: a,
+        barProgress: 0,
+        barDurationMs: endTime > 0 ? Math.max(200, (barSpan / totalTicks) * endTime) : 2000,
+        playbackSpeed: api.playbackSpeed || 1,
+        totalBars: starts.length,
+      });
     },
     setMetronome: (v: boolean) => {
       if (apiRef.current) apiRef.current.metronomeVolume = v ? 1 : 0;
@@ -72,6 +119,25 @@ export const HiddenSynthBridge = forwardRef<
     },
     setSpeed: (v: number) => {
       if (apiRef.current) apiRef.current.playbackSpeed = v;
+    },
+    exportScore: async (format: 'gp' | 'mid' | 'tex') => {
+      const api = apiRef.current;
+      const alphaTab = typeof window !== 'undefined' ? (window as any).alphaTab : null;
+      if (!api?.score || !alphaTab) {
+        throw new Error('Score is not loaded yet.');
+      }
+      if (format === 'gp') {
+        const bytes: Uint8Array = new alphaTab.exporter.Gp7Exporter().export(api.score, api.settings);
+        return uint8ToBase64(bytes);
+      }
+      if (format === 'mid') {
+        const midiFile = new alphaTab.midi.MidiFile();
+        midiFile.format = alphaTab.midi.MidiFileFormat.MultiTrack;
+        const handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile, true);
+        new alphaTab.midi.MidiFileGenerator(api.score, api.settings, handler).generate();
+        return uint8ToBase64(midiFile.toBinary());
+      }
+      return new alphaTab.exporter.AlphaTexExporter().exportToString(api.score, api.settings) as string;
     },
   }));
 
@@ -220,6 +286,9 @@ export const HiddenSynthBridge = forwardRef<
   useEffect(() => {
     if (apiRef.current && alphaTex) {
       try {
+        hasRangeRef.current = false;
+        apiRef.current.playbackRange = null;
+        apiRef.current.isLooping = loopingRef.current;
         apiRef.current.tex(alphaTex);
       } catch (err) {
         onError?.(err instanceof Error ? err.message : String(err));
@@ -228,7 +297,8 @@ export const HiddenSynthBridge = forwardRef<
   }, [alphaTex, onError]);
 
   useEffect(() => {
-    if (apiRef.current) apiRef.current.isLooping = looping;
+    loopingRef.current = looping;
+    if (apiRef.current && !hasRangeRef.current) apiRef.current.isLooping = looping;
   }, [looping]);
 
   useEffect(() => {

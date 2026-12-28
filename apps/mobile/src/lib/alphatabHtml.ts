@@ -75,6 +75,111 @@ export function buildAlphaTabHtml(
       var playerReadySent = false;
       var soundFontLoaded = false;
       var midiLoaded = false;
+      var userLooping = false;
+      var hasPlaybackRange = false;
+      var visibleTrackIndex = 0;
+      var trackBeatTables = [];
+      var lastActiveNotesKey = '';
+      var PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+      function midiToPitchName(midi) {
+        if (typeof midi !== 'number' || midi < 0 || isNaN(midi)) return '';
+        return PITCH_NAMES[Math.round(midi) % 12] || '';
+      }
+
+      function buildTrackBeatTables(score) {
+        var tables = [];
+        var tracks = score && score.tracks ? score.tracks : [];
+        for (var ti = 0; ti < tracks.length; ti++) {
+          var t = tracks[ti];
+          var entries = [];
+          if (!t.isPercussion && t.staves && t.staves[0]) {
+            var staff = t.staves[0];
+            var strCount = (staff.tuning && staff.tuning.length) ? staff.tuning.length : 6;
+            var bars = staff.bars || [];
+            for (var bi = 0; bi < bars.length; bi++) {
+              var voices = bars[bi].voices || [];
+              for (var vi = 0; vi < voices.length; vi++) {
+                var beats = voices[vi].beats || [];
+                for (var ki = 0; ki < beats.length; ki++) {
+                  var beat = beats[ki];
+                  if (!beat || !beat.notes || beat.notes.length === 0) continue;
+                  var notes = [];
+                  for (var ni = 0; ni < beat.notes.length; ni++) {
+                    var n = beat.notes[ni];
+                    if (!n || !n.isStringed || isNaN(n.fret) || isNaN(n.string)) continue;
+                    var strIdx = strCount - n.string;
+                    if (strIdx < 0 || strIdx >= strCount) continue;
+                    var kind = n.fret === 0 ? 'open' : ((n.isHarmonic || n.hasBend) ? 'special' : 'fretted');
+                    notes.push({ stringIndex: strIdx, fret: n.fret, kind: kind });
+                  }
+                  if (notes.length > 0) {
+                    var startTick = beat.absolutePlaybackStart || 0;
+                    var durTick = beat.playbackDuration || 480;
+                    entries.push({ tick: startTick, endTick: startTick + durTick, notes: notes });
+                  }
+                }
+              }
+            }
+            entries.sort(function (a, b) { return a.tick - b.tick; });
+          }
+          tables.push(entries);
+        }
+        return tables;
+      }
+
+      function findNotesAtTick(trackIdx, tick) {
+        var entries = trackBeatTables[trackIdx];
+        if (!entries || entries.length === 0) return [];
+        var lo = 0;
+        var hi = entries.length - 1;
+        var hit = -1;
+        while (lo <= hi) {
+          var mid = (lo + hi) >> 1;
+          if (entries[mid].tick <= tick) {
+            hit = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (hit < 0) return [];
+        var entry = entries[hit];
+        if (tick >= entry.tick && tick < entry.endTick) return entry.notes;
+        return [];
+      }
+
+      function emitActiveNotes(tick, force) {
+        var notes = findNotesAtTick(visibleTrackIndex, tick || 0);
+        var key = visibleTrackIndex + ':' + notes.map(function (n) {
+          return n.stringIndex + '_' + n.fret + '_' + n.kind;
+        }).join(',');
+        if (!force && key === lastActiveNotesKey) return;
+        lastActiveNotesKey = key;
+        post({ type: 'activeNotes', notes: notes, tick: tick || 0 });
+      }
+
+      function bytesToBase64(bytes) {
+        var binary = '';
+        var chunkSize = 0x8000;
+        for (var i = 0; i < bytes.length; i += chunkSize) {
+          var sub = bytes.subarray(i, i + chunkSize);
+          binary += String.fromCharCode.apply(null, sub);
+        }
+        return btoa(binary);
+      }
+
+      function getTrackChannels(trackIndex) {
+        if (!api || !api.score || !api.score.tracks) return [];
+        var track = api.score.tracks[trackIndex];
+        if (!track || !track.playbackInfo) return [];
+        var out = [];
+        var ch1 = track.playbackInfo.primaryChannel;
+        var ch2 = track.playbackInfo.secondaryChannel;
+        if (typeof ch1 === 'number' && ch1 >= 0) out.push(ch1);
+        if (typeof ch2 === 'number' && ch2 >= 0 && ch2 !== ch1) out.push(ch2);
+        return out;
+      }
 
       function post(payload) {
         if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -183,16 +288,26 @@ export function buildAlphaTabHtml(
           lastBarIndex = metrics.barIndex;
           post({ type: 'barChanged', barIndex: metrics.barIndex });
         }
+        emitActiveNotes(currentTick || 0, force);
       }
 
       function loadScoreIntoSynth(score) {
         try {
-          if (synth) synth.stop();
+          if (synth) {
+            synth.stop();
+            synth.playbackRange = null;
+            hasPlaybackRange = false;
+            synth.isLooping = userLooping;
+            if (synth.resetChannelStates) synth.resetChannelStates();
+          }
           midiLoaded = false;
           playerReadySent = false;
           lastBarIndex = -1;
           lastEndTime = 0;
           lastEndTick = 0;
+          visibleTrackIndex = 0;
+          lastActiveNotesKey = '';
+          trackBeatTables = buildTrackBeatTables(score);
           var mbs = score.masterBars || [];
           barStarts = mbs.map(function (mb) { return mb.start || 0; });
           barDurations = mbs.map(function (mb) {
@@ -215,7 +330,23 @@ export function buildAlphaTabHtml(
             title: score.title || '',
             tempo: score.tempo || 120,
             bars: barStarts.length,
-            tracks: (score.tracks || []).map(function (t) { return t.name; }),
+            tracks: (score.tracks || []).map(function (t, index) {
+              var rawTuning = (t.staves && t.staves[0] && t.staves[0].tuning) ? t.staves[0].tuning : [];
+              var tuningLabels = [];
+              for (var ti = 0; ti < rawTuning.length; ti++) {
+                tuningLabels.push(midiToPitchName(rawTuning[ti]));
+              }
+              return {
+                index: index,
+                name: t.name || ('Track ' + (index + 1)),
+                shortName: t.shortName || '',
+                isPercussion: Boolean(t.isPercussion),
+                program: (t.playbackInfo && typeof t.playbackInfo.program === 'number') ? t.playbackInfo.program : 25,
+                primaryChannel: (t.playbackInfo && typeof t.playbackInfo.primaryChannel === 'number') ? t.playbackInfo.primaryChannel : 0,
+                secondaryChannel: (t.playbackInfo && typeof t.playbackInfo.secondaryChannel === 'number') ? t.playbackInfo.secondaryChannel : 1,
+                tuningLabels: tuningLabels,
+              };
+            }),
           });
         } catch (e) {
           post({ type: 'error', message: 'MIDI build error: ' + (e.message || e) });
@@ -296,6 +427,18 @@ export function buildAlphaTabHtml(
           api.scoreLoaded.on(function (score) {
             loadScoreIntoSynth(score);
           });
+          api.beatMouseDown.on(function (beat) {
+            if (!synth || !beat) return;
+            var targetTick = Math.max(0, beat.absolutePlaybackStart || 0);
+            synth.tickPosition = targetTick;
+            lastBarIndex = -1;
+            var denomTicks = lastEndTick || totalScoreTicks;
+            var estMs = (lastEndTime > 0 && denomTicks > 0)
+              ? (targetTick / denomTicks) * lastEndTime
+              : (synth.timePosition || 0);
+            post({ type: 'beatSeek', timeMs: estMs });
+            emitPosition(estMs, lastEndTime, targetTick, denomTicks, true);
+          });
           api.error.on(function (err) {
             statusEl.textContent = 'Unable to load audio/tablature.';
             post({ type: 'error', message: String(err && err.message ? err.message : err) });
@@ -334,11 +477,17 @@ export function buildAlphaTabHtml(
           } else if (msg.type === 'playPause') {
             resumeAudio();
             if (synth) synth.playPause();
+          } else if (msg.type === 'pause') {
+            if (synth) synth.pause();
           } else if (msg.type === 'stop') {
             if (synth) synth.stop();
             lastBarIndex = -1;
             post({ type: 'barChanged', barIndex: -1 });
-            emitPosition(0, lastEndTime, 0, lastEndTick || totalScoreTicks, true);
+            if (synth && hasPlaybackRange) {
+              emitPosition(synth.timePosition || 0, lastEndTime, synth.tickPosition || 0, lastEndTick || totalScoreTicks, true);
+            } else {
+              emitPosition(0, lastEndTime, 0, lastEndTick || totalScoreTicks, true);
+            }
           } else if (msg.type === 'seekTime') {
             if (synth) {
               var targetMs = Math.max(0, Number(msg.payload) || 0);
@@ -352,7 +501,92 @@ export function buildAlphaTabHtml(
               emitPosition(synth.timePosition || 0, lastEndTime, synth.tickPosition || 0, lastEndTick || totalScoreTicks, true);
             }
           } else if (msg.type === 'setLoop') {
-            if (synth) synth.isLooping = Boolean(msg.payload);
+            userLooping = Boolean(msg.payload);
+            if (synth && !hasPlaybackRange) synth.isLooping = userLooping;
+          } else if (msg.type === 'setLoopRange') {
+            if (synth) {
+              var rawStart = msg.startBar;
+              var rawEnd = msg.endBar;
+              if (rawStart === null || rawEnd === null || rawStart === undefined || rawEnd === undefined || barStarts.length === 0) {
+                hasPlaybackRange = false;
+                synth.playbackRange = null;
+                synth.isLooping = userLooping;
+                emitPosition(synth.timePosition || 0, lastEndTime, synth.tickPosition || 0, lastEndTick || totalScoreTicks, true);
+              } else {
+                var a = Math.max(0, Math.min(barStarts.length - 1, Math.floor(Number(rawStart) || 0)));
+                var b = Math.max(0, Math.min(barStarts.length - 1, Math.floor(Number(rawEnd) || 0)));
+                if (b < a) { var tmp = a; a = b; b = tmp; }
+                var startTick = barStarts[a] || 0;
+                var endTick = (b + 1 < barStarts.length) ? barStarts[b + 1] : Math.max(totalScoreTicks, startTick + (barDurations[b] || 3840));
+                hasPlaybackRange = true;
+                synth.playbackRange = { startTick: startTick, endTick: endTick };
+                synth.isLooping = true;
+                if (synth.tickPosition < startTick || synth.tickPosition >= endTick) {
+                  synth.tickPosition = startTick;
+                }
+                lastBarIndex = -1;
+                emitPosition(synth.timePosition || 0, lastEndTime, synth.tickPosition || startTick, lastEndTick || totalScoreTicks, true);
+              }
+            }
+          } else if (msg.type === 'setTrackMute') {
+            if (synth) {
+              var muteChs = getTrackChannels(Number(msg.trackIndex));
+              for (var mi = 0; mi < muteChs.length; mi++) {
+                synth.setChannelMute(muteChs[mi], Boolean(msg.muted));
+              }
+            }
+          } else if (msg.type === 'setTrackSolo') {
+            if (synth) {
+              var soloChs = getTrackChannels(Number(msg.trackIndex));
+              for (var si = 0; si < soloChs.length; si++) {
+                synth.setChannelSolo(soloChs[si], Boolean(msg.solo));
+              }
+            }
+          } else if (msg.type === 'setTrackVolume') {
+            if (synth) {
+              var vol = Math.max(0, Math.min(2, Number(msg.volume)));
+              if (!isNaN(vol)) {
+                var volChs = getTrackChannels(Number(msg.trackIndex));
+                for (var vi = 0; vi < volChs.length; vi++) {
+                  synth.setChannelVolume(volChs[vi], vol);
+                }
+              }
+            }
+          } else if (msg.type === 'selectVisibleTrack') {
+            var idx = Number(msg.trackIndex);
+            if (api && api.score && api.score.tracks && api.score.tracks[idx]) {
+              visibleTrackIndex = idx;
+              lastActiveNotesKey = '';
+              api.renderTracks([api.score.tracks[idx]]);
+              emitActiveNotes(synth ? (synth.tickPosition || 0) : 0, true);
+            }
+          } else if (msg.type === 'exportScore') {
+            var reqId = msg.requestId;
+            var fmt = msg.format;
+            try {
+              if (!api || !api.score) {
+                throw new Error('Score is not loaded yet.');
+              }
+              if (fmt === 'gp') {
+                var gpBytes = new alphaTab.exporter.Gp7Exporter().export(api.score, api.settings);
+                post({ type: 'exported', requestId: reqId, format: fmt, base64: bytesToBase64(gpBytes) });
+              } else if (fmt === 'mid') {
+                var midiFile = new alphaTab.midi.MidiFile();
+                midiFile.format = alphaTab.midi.MidiFileFormat.MultiTrack;
+                var handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile, true);
+                var gen = new alphaTab.midi.MidiFileGenerator(api.score, api.settings, handler);
+                gen.generate();
+                var midBytes = midiFile.toBinary();
+                post({ type: 'exported', requestId: reqId, format: fmt, base64: bytesToBase64(midBytes) });
+              } else if (fmt === 'tex') {
+                var texText = new alphaTab.exporter.AlphaTexExporter().exportToString(api.score, api.settings);
+                post({ type: 'exported', requestId: reqId, format: fmt, text: texText });
+              } else {
+                throw new Error('Unsupported export format: ' + fmt);
+              }
+            } catch (expErr) {
+              post({ type: 'exported', requestId: reqId, format: fmt, error: String(expErr && expErr.message ? expErr.message : expErr) });
+            }
           } else if (msg.type === 'setMetronome') {
             if (synth) synth.metronomeVolume = msg.payload ? 1 : 0;
           } else if (msg.type === 'setCountIn') {

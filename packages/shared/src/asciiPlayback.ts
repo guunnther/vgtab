@@ -88,6 +88,10 @@ export interface BarStaffMapping {
   endCol: number;
   /** Exact event-synced tick-to-column anchors preventing jumps across blank space */
   anchors: BarCursorAnchor[];
+  /** Cumulative start time in milliseconds from score start at the compiled BPM */
+  startMs: number;
+  /** Bar duration in milliseconds at the compiled BPM */
+  durationMs: number;
 }
 
 export interface CompiledAsciiPlayback {
@@ -802,6 +806,10 @@ export function compileAsciiToAlphaTex(
       );
       anchors.push({ progress: 1, col: activeEndCol });
 
+      const barBeats = bar.totalUnits / 4;
+      const startMs = (totalBeats / bpm) * 60_000;
+      const durationMs = (barBeats / bpm) * 60_000;
+
       playbackMeasures.push({
         staffIndex: pm.staffIndex,
         measureIndex: pm.measureIndex,
@@ -814,11 +822,13 @@ export function compileAsciiToAlphaTex(
         startCol: bar.startCol,
         endCol: bar.endCol,
         anchors,
+        startMs,
+        durationMs,
       });
 
       const tokens = bar.events.map(formatEventToken).join(' ');
       barStrings.push(`${tsPrefix}${tokens}`);
-      totalBeats += bar.totalUnits / 4;
+      totalBeats += barBeats;
     }
   }
 
@@ -869,4 +879,59 @@ export function interpolateAnchorCol(anchors: BarCursorAnchor[], progress: numbe
     }
   }
   return anchors[anchors.length - 1].col;
+}
+
+/**
+ * Inverse of `interpolateAnchorCol`: converts an original measure column
+ * back into normalized bar progress (0..1) for accurate ASCII tap-to-seek.
+ */
+export function interpolateAnchorProgress(
+  anchors: BarCursorAnchor[],
+  origCol: number,
+  fallbackStartCol = 0,
+  fallbackEndCol = 1,
+): number {
+  if (anchors.length === 0) {
+    const span = Math.max(1, fallbackEndCol - fallbackStartCol);
+    return Math.max(0, Math.min(1, (origCol - fallbackStartCol) / span));
+  }
+  if (origCol <= anchors[0].col) return Math.max(0, Math.min(1, anchors[0].progress));
+  for (let i = 1; i < anchors.length; i++) {
+    const prev = anchors[i - 1];
+    const curr = anchors[i];
+    if (origCol <= curr.col) {
+      const span = curr.col - prev.col;
+      if (span <= 0) return Math.max(0, Math.min(1, prev.progress));
+      const p = prev.progress + ((origCol - prev.col) / span) * (curr.progress - prev.progress);
+      return Math.max(0, Math.min(1, p));
+    }
+  }
+  return Math.max(0, Math.min(1, anchors[anchors.length - 1].progress));
+}
+
+/**
+ * Returns the notes sounding at normalized bar progress (0..1) within a compiled
+ * ASCII PlaybackMeasure, or an empty array when resting or out of bounds.
+ */
+export function getSoundingNotesAtBarProgress(
+  measure: PlaybackMeasure | undefined,
+  progress: number,
+): PlaybackNote[] {
+  if (!measure || measure.events.length === 0) return [];
+  const p = Math.max(0, Math.min(1, progress));
+  const totalUnits = measure.events.reduce((sum, ev) => sum + (ev.sixteenthUnits ?? 4), 0);
+  if (totalUnits <= 0) return [];
+
+  const targetUnits = p * totalUnits;
+  let acc = 0;
+  for (let i = 0; i < measure.events.length; i++) {
+    const ev = measure.events[i];
+    const dur = ev.sixteenthUnits ?? 4;
+    const isLast = i === measure.events.length - 1;
+    if (targetUnits < acc + dur || isLast) {
+      return ev.isRest ? [] : ev.notes;
+    }
+    acc += dur;
+  }
+  return [];
 }

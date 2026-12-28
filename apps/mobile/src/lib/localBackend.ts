@@ -1,16 +1,19 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import {
+  COMPOSER_CATALOG,
   CONSOLE_CATALOG,
   DIFFICULTY_ESTIMATOR_VERSION,
   GENRE_CATALOG,
   SERIES_CATALOG,
   estimateAsciiDifficulty,
   filterFuzzyGameMatches,
+  getComposerById,
   getConsoleDefinition,
   getDifficultyRangeForTier,
   getGenreById,
   getSeriesById,
   isGuitarProFormat,
+  matchesComposer,
   matchesGenre,
   matchesSeries,
   normalizeConsole,
@@ -30,6 +33,16 @@ import {
   type UnifiedTab,
 } from '@vgtab/shared';
 import {
+  isAllowedGProTabDownloadUrl,
+  parseGProTabDetailHtml,
+  parseGProTabListingHtml,
+} from '../../../api/src/adapters/gprotabParsers';
+import {
+  VGJAM_CONSOLE_SLUGS,
+  parseVideoGameJamConsoleHtml,
+  parseVideoGameJamTabHtml,
+} from '../../../api/src/adapters/videogamejamParsers';
+import {
   isValidGameTabsSlugPath,
   isValidNesPostId,
   parseGameTabsDetailHtml,
@@ -46,6 +59,8 @@ const SYNC_STATE_FILE = `${CACHE_DIR}sync-state.json`;
 
 const GT_BASE = 'https://gametabs.net';
 const NES_WP_API = 'https://www.nesgametabs.com/guitar-tabs/wp-json/wp/v2';
+const VGJAM_BASE = 'https://videogamejam.com';
+const GPROTAB_BASE = 'https://gprotab.net';
 const INITIAL_GT_PAGES = 12; // ~360 recent tabs (~12s polite trickle)
 const MAX_INCREMENTAL_PAGES = 5;
 const USER_AGENT = 'VGTab/0.1 (Standalone Mobile VGM Tab Reader)';
@@ -59,12 +74,22 @@ interface SourceState {
 interface PersistedSyncState {
   'gametabs.net': SourceState;
   'nesgametabs.com': SourceState;
+  'videogamejam.com'?: SourceState;
+  'gprotab.net'?: SourceState;
   backfillVersion?: number;
 }
 
+const DEFAULT_SOURCE_STATE: SourceState = {
+  initialComplete: false,
+  lastSyncedAt: null,
+  pagesIndexed: 0,
+};
+
 const DEFAULT_SYNC_STATE: PersistedSyncState = {
-  'gametabs.net': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
-  'nesgametabs.com': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
+  'gametabs.net': { ...DEFAULT_SOURCE_STATE },
+  'nesgametabs.com': { ...DEFAULT_SOURCE_STATE },
+  'videogamejam.com': { ...DEFAULT_SOURCE_STATE },
+  'gprotab.net': { ...DEFAULT_SOURCE_STATE },
   backfillVersion: 0,
 };
 
@@ -77,6 +102,7 @@ const LOCAL_FIXTURES: UnifiedTab[] = [
     console: 'N64',
     songTitle: 'Gerudo Valley',
     author: 'VGTab Demo Arranger',
+    composer: 'Koji Kondo',
     tuning: 'Standard (E A D G B E)',
     format: 'ascii',
     difficulty: 4.0,
@@ -133,6 +159,7 @@ const LOCAL_FIXTURES: UnifiedTab[] = [
     console: 'SNES',
     songTitle: 'Stickerbush Symphony',
     author: 'VGTab Demo Arranger',
+    composer: 'David Wise',
     tuning: 'Standard (E A D G B E) — Capo 2',
     format: 'ascii',
     difficulty: 2.5,
@@ -169,6 +196,7 @@ const LOCAL_FIXTURES: UnifiedTab[] = [
     console: 'NES',
     songTitle: 'Bloody Tears',
     author: 'VGTab Demo Arranger',
+    composer: 'Kenichi Matsubara',
     tuning: 'Standard (E A D G B E)',
     format: 'ascii',
     difficulty: 3.5,
@@ -205,6 +233,7 @@ const LOCAL_FIXTURES: UnifiedTab[] = [
     console: 'Genesis',
     songTitle: 'Green Hill Zone',
     author: 'VGTab Demo Arranger',
+    composer: 'Masato Nakamura',
     tuning: 'Standard (E A D G B E)',
     format: 'ascii',
     difficulty: 2.0,
@@ -241,6 +270,7 @@ const LOCAL_FIXTURES: UnifiedTab[] = [
     console: 'SNES',
     songTitle: 'Hyrule Overworld (GP5 Demo)',
     author: 'VGTab Demo Arranger',
+    composer: 'Koji Kondo',
     tuning: 'Standard (E A D G B E)',
     format: 'gp5',
     difficulty: 1.5,
@@ -355,6 +385,7 @@ class LocalMobileBackend {
   private syncMessage: string | null = null;
   private gtPagesDone = 0;
   private gtPagesTarget = INITIAL_GT_PAGES;
+  private vgjamPagesDone = 0;
   private activeSync: Promise<SyncStatusResponse> | null = null;
 
   async ensureInitialized(): Promise<void> {
@@ -392,12 +423,20 @@ class LocalMobileBackend {
         const parsed = JSON.parse(raw) as Partial<PersistedSyncState>;
         this.syncState = {
           'gametabs.net': {
-            ...DEFAULT_SYNC_STATE['gametabs.net'],
+            ...DEFAULT_SOURCE_STATE,
             ...(parsed['gametabs.net'] ?? {}),
           },
           'nesgametabs.com': {
-            ...DEFAULT_SYNC_STATE['nesgametabs.com'],
+            ...DEFAULT_SOURCE_STATE,
             ...(parsed['nesgametabs.com'] ?? {}),
+          },
+          'videogamejam.com': {
+            ...DEFAULT_SOURCE_STATE,
+            ...(parsed['videogamejam.com'] ?? {}),
+          },
+          'gprotab.net': {
+            ...DEFAULT_SOURCE_STATE,
+            ...(parsed['gprotab.net'] ?? {}),
           },
           backfillVersion: parsed.backfillVersion ?? 0,
         };
@@ -549,9 +588,17 @@ class LocalMobileBackend {
     const nesCount = Array.from(this.catalog.values()).filter(
       (t) => t.source === 'nesgametabs.com',
     ).length;
+    const vgjamCount = Array.from(this.catalog.values()).filter(
+      (t) => t.source === 'videogamejam.com',
+    ).length;
+    const gprotabCount = Array.from(this.catalog.values()).filter(
+      (t) => t.source === 'gprotab.net',
+    ).length;
 
     const gtState = this.syncState['gametabs.net'];
     const nesState = this.syncState['nesgametabs.com'];
+    const vgjamState = this.syncState['videogamejam.com'] ?? DEFAULT_SOURCE_STATE;
+    const gprotabState = this.syncState['gprotab.net'] ?? DEFAULT_SOURCE_STATE;
 
     return {
       state: this.syncStatus,
@@ -580,6 +627,23 @@ class LocalMobileBackend {
           pagesDone: nesState.pagesIndexed,
           pagesTarget: 1,
         },
+        {
+          source: 'videogamejam.com',
+          count: vgjamCount,
+          lastSyncedAt: vgjamState.lastSyncedAt,
+          pagesDone:
+            this.syncStatus === 'syncing' && this.syncSource === 'videogamejam.com'
+              ? this.vgjamPagesDone
+              : vgjamState.pagesIndexed,
+          pagesTarget: VGJAM_CONSOLE_SLUGS.length,
+        },
+        {
+          source: 'gprotab.net',
+          count: gprotabCount,
+          lastSyncedAt: gprotabState.lastSyncedAt,
+          pagesDone: gprotabState.pagesIndexed,
+          pagesTarget: 1,
+        },
       ],
     };
   }
@@ -595,7 +659,13 @@ class LocalMobileBackend {
   private async executeSync(expandPages: number): Promise<SyncStatusResponse> {
     const gtState = this.syncState['gametabs.net'];
     const nesState = this.syncState['nesgametabs.com'];
-    const isInitial = !gtState.initialComplete || !nesState.initialComplete;
+    const vgjamState = this.syncState['videogamejam.com'] ?? DEFAULT_SOURCE_STATE;
+    const gprotabState = this.syncState['gprotab.net'] ?? DEFAULT_SOURCE_STATE;
+    const isInitial =
+      !gtState.initialComplete ||
+      !nesState.initialComplete ||
+      !vgjamState.initialComplete ||
+      !gprotabState.initialComplete;
 
     this.syncStatus = 'syncing';
     this.syncMode = isInitial && expandPages === 0 ? 'initial' : 'incremental';
@@ -731,6 +801,62 @@ class LocalMobileBackend {
       if (!firstError) firstError = err instanceof Error ? err.message : String(err);
     }
 
+    // 3. videogamejam.com (initial: ALL 28 console slugs; subsequent: skip unless cleared)
+    if (!vgjamState.initialComplete) {
+      try {
+        this.syncSource = 'videogamejam.com';
+        this.vgjamPagesDone = 0;
+        let done = 0;
+        for (const entry of VGJAM_CONSOLE_SLUGS) {
+          try {
+            const res = await politeFetch(`${VGJAM_BASE}/tabs/${entry.slug}`);
+            const html = await res.text();
+            const items = parseVideoGameJamConsoleHtml(html, entry.slug);
+            if (items.length > 0) {
+              added += this.upsertMetadata(items);
+            }
+          } catch {
+            // Continue past transient single-console errors
+          }
+          done += 1;
+          this.vgjamPagesDone = done;
+          if (done % 4 === 0 || done === VGJAM_CONSOLE_SLUGS.length) {
+            await this.persistCatalog();
+          }
+        }
+        this.syncState['videogamejam.com'] = {
+          initialComplete: done === VGJAM_CONSOLE_SLUGS.length,
+          lastSyncedAt: new Date().toISOString(),
+          pagesIndexed: done,
+        };
+        await this.persistSyncState();
+      } catch (err) {
+        if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    // 4. gprotab.net (single unpaginated misc-computer-games page; strictly uses ?download)
+    if (!gprotabState.initialComplete) {
+      try {
+        this.syncSource = 'gprotab.net';
+        const res = await politeFetch(`${GPROTAB_BASE}/en/tabs/misc-computer-games`);
+        const html = await res.text();
+        const items = parseGProTabListingHtml(html, 'misc-computer-games');
+        if (items.length > 0) {
+          added += this.upsertMetadata(items);
+          await this.persistCatalog();
+        }
+        this.syncState['gprotab.net'] = {
+          initialComplete: true,
+          lastSyncedAt: new Date().toISOString(),
+          pagesIndexed: 1,
+        };
+        await this.persistSyncState();
+      } catch (err) {
+        if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
     this.syncSource = null;
     if (firstError && added === 0) {
       this.syncStatus = 'error';
@@ -760,8 +886,10 @@ class LocalMobileBackend {
     const series: Record<string, number> = {};
     const genres: Record<string, number> = {};
     const consoles: Record<string, number> = {};
+    const composers: Record<string, number> = {};
     for (const s of SERIES_CATALOG) series[s.id] = 0;
     for (const g of GENRE_CATALOG) genres[g.id] = 0;
+    for (const c of COMPOSER_CATALOG) composers[c.id] = 0;
     for (const tab of this.catalog.values()) {
       consoles[tab.console] = (consoles[tab.console] ?? 0) + 1;
       for (const s of SERIES_CATALOG) {
@@ -770,8 +898,11 @@ class LocalMobileBackend {
       for (const g of GENRE_CATALOG) {
         if (matchesGenre(tab, g)) genres[g.id] += 1;
       }
+      for (const c of COMPOSER_CATALOG) {
+        if (matchesComposer(tab, c)) composers[c.id] += 1;
+      }
     }
-    return { series, genres, consoles };
+    return { series, genres, consoles, composers };
   }
 
   getAllCatalogSummaries(): TabSummary[] {
@@ -790,6 +921,7 @@ class LocalMobileBackend {
     game?: string;
     series?: string;
     genre?: string;
+    composer?: string;
     difficulty?: DifficultyTier;
     sort?: TabSortOption;
     limit?: number;
@@ -800,6 +932,7 @@ class LocalMobileBackend {
     const warnings: string[] = [];
     const seriesDef = params.series ? getSeriesById(params.series) : undefined;
     const genreDef = params.genre ? getGenreById(params.genre) : undefined;
+    const composerDef = params.composer ? getComposerById(params.composer) : undefined;
 
     // 1. Live on-demand fetch when user opens a system with < 5 cached tabs
     if (!q && params.console && params.console !== 'All') {
@@ -1000,6 +1133,7 @@ class LocalMobileBackend {
       }
       if (seriesDef && !matchesSeries(tab, seriesDef)) return false;
       if (genreDef && !matchesGenre(tab, genreDef)) return false;
+      if (composerDef && !matchesComposer(tab, composerDef)) return false;
       if (tierRange.min !== undefined) {
         if (tab.difficulty === null || tab.difficulty < tierRange.min) return false;
       }
@@ -1039,7 +1173,13 @@ class LocalMobileBackend {
       total: list.length,
       hasMore: offset + paged.length < list.length,
       warnings,
-      sources: ['on-device-cache', 'gametabs.net', 'nesgametabs.com'],
+      sources: [
+        'on-device-cache',
+        'gametabs.net',
+        'nesgametabs.com',
+        'videogamejam.com',
+        'gprotab.net',
+      ],
     };
   }
 
@@ -1113,6 +1253,7 @@ class LocalMobileBackend {
           console: 'NES',
           songTitle: parsed.songTitle,
           author: fallback.author !== 'Community' ? fallback.author : parsed.author,
+          composer: parsed.composer,
           tuning: parsed.tuning,
           format: 'ascii',
           difficulty: parsed.difficulty,
@@ -1120,6 +1261,35 @@ class LocalMobileBackend {
           rawContent: parsed.rawContent,
           fileUrl: null,
         };
+      }
+    } else if (id.startsWith('vgjam:')) {
+      const numericId = id.replace(/^vgjam:/, '');
+      if (!/^\d+$/.test(numericId)) {
+        throw new Error(`Invalid vgjam identifier: ${id}`);
+      }
+      const res = await politeFetch(`${VGJAM_BASE}/tabs/${numericId}`, 12_000, options?.signal);
+      const html = await res.text();
+      fetched = parseVideoGameJamTabHtml(html, numericId);
+    } else if (id.startsWith('gprotab:')) {
+      const rel = id.replace(/^gprotab:/, '');
+      const parts = rel.split('/');
+      if (parts.length !== 2 || !/^[a-z0-9-]+$/i.test(parts[0]) || !/^[a-z0-9-]+$/i.test(parts[1])) {
+        throw new Error(`Invalid gprotab identifier: ${id}`);
+      }
+      const cachedSummary = this.catalog.get(id);
+      if (cachedSummary?.fileUrl && isAllowedGProTabDownloadUrl(cachedSummary.fileUrl)) {
+        fetched = {
+          ...cachedSummary,
+          rawContent: null,
+        };
+      } else {
+        const res = await politeFetch(
+          `${GPROTAB_BASE}/en/tabs/${parts[0]}/${parts[1]}`,
+          12_000,
+          options?.signal,
+        );
+        const html = await res.text();
+        fetched = parseGProTabDetailHtml(html, parts[0], parts[1]);
       }
     }
 
@@ -1164,8 +1334,10 @@ class LocalMobileBackend {
       this.catalog.set(fixture.id, toSummary(fixture, true));
     }
     this.syncState = {
-      'gametabs.net': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
-      'nesgametabs.com': { initialComplete: false, lastSyncedAt: null, pagesIndexed: 0 },
+      'gametabs.net': { ...DEFAULT_SOURCE_STATE },
+      'nesgametabs.com': { ...DEFAULT_SOURCE_STATE },
+      'videogamejam.com': { ...DEFAULT_SOURCE_STATE },
+      'gprotab.net': { ...DEFAULT_SOURCE_STATE },
       backfillVersion: DIFFICULTY_ESTIMATOR_VERSION,
     };
     await FileSystem.deleteAsync(CACHE_DIR, { idempotent: true }).catch(() => undefined);

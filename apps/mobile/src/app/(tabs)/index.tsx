@@ -18,27 +18,32 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   CONSOLE_CATALOG,
+  getComposerById,
   getGenreById,
   getSeriesById,
+  groupTabsBySong,
   sortTabs,
   type DifficultyTier,
   type TabSortOption,
   type TabsSearchResponse,
 } from '@vgtab/shared';
 import {
+  ComposersGrid,
   GenresGrid,
   SeriesGrid,
   SystemsGrid,
 } from '@/components/DiscoveryCards';
 import { FilterSheetModal } from '@/components/FilterSheetModal';
+import { SongGroupCard } from '@/components/SongGroupCard';
 import { TabCard } from '@/components/TabCard';
+import { TabReaderWorkspace } from '@/components/TabReaderWorkspace';
 import { useLibrary } from '@/context/LibraryContext';
+import { useLayoutMode } from '@/hooks/useLayoutMode';
 import {
   clearCacheAndResync,
   fetchConsoles,
@@ -58,12 +63,13 @@ import { darkPalette } from '@/theme/tokens';
 
 const APP_ICON_ASSET = require('../../../assets/icon.png');
 
-type BrowseViewMode = 'all' | 'series' | 'systems' | 'genres';
+type BrowseViewMode = 'all' | 'series' | 'systems' | 'composers' | 'genres';
 
 const VIEW_TABS: Array<{ id: BrowseViewMode; label: string }> = [
   { id: 'all', label: 'All Tabs' },
   { id: 'series', label: 'Series' },
   { id: 'systems', label: 'Systems' },
+  { id: 'composers', label: 'Composers' },
   { id: 'genres', label: 'Genres' },
 ];
 
@@ -79,7 +85,7 @@ const PAGE_SIZE = 60;
 export default function BrowseScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { width } = useWindowDimensions();
+  const { width, isWide } = useLayoutMode();
   const { isFavorite, toggleFavorite } = useLibrary();
 
   const [viewMode, setViewMode] = useState<BrowseViewMode>('all');
@@ -90,9 +96,12 @@ export default function BrowseScreen() {
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyTier>('All');
   const [selectedSortLabel, setSelectedSortLabel] = useState<string>('Default');
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [selectedComposerId, setSelectedComposerId] = useState<string | null>(null);
   const [selectedGenreId, setSelectedGenreId] = useState<string | null>(null);
+  const [groupVersions, setGroupVersions] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [selectedPreviewTabId, setSelectedPreviewTabId] = useState<string | null>(null);
   const [apiReady, setApiReady] = useState(false);
   const [ratingProgress, setRatingProgress] = useState<RatingQueueProgress>({
     active: false,
@@ -137,11 +146,13 @@ export default function BrowseScreen() {
     }
   }, [syncStatus, queryClient]);
 
-  // Exact Series / Genre counts computed across the entire cached catalog
+  // Exact Series / Composer / Genre counts computed across the entire cached catalog
   const { data: discoveryCounts } = useQuery({
     queryKey: ['discovery-counts', syncStatus?.totalIndexed ?? 0],
     queryFn: fetchDiscoveryCounts,
-    enabled: apiReady && (viewMode === 'series' || viewMode === 'genres'),
+    enabled:
+      apiReady &&
+      (viewMode === 'series' || viewMode === 'composers' || viewMode === 'genres'),
   });
 
   const {
@@ -162,6 +173,7 @@ export default function BrowseScreen() {
       selectedDifficulty,
       selectedSort,
       selectedSeriesId,
+      selectedComposerId,
       selectedGenreId,
     ],
     enabled: apiReady,
@@ -172,6 +184,7 @@ export default function BrowseScreen() {
         console: selectedConsole,
         format: selectedFormat,
         series: selectedSeriesId ?? undefined,
+        composer: selectedComposerId ?? undefined,
         genre: selectedGenreId ?? undefined,
         difficulty: selectedDifficulty,
         sort: selectedSort,
@@ -210,9 +223,10 @@ export default function BrowseScreen() {
       selectedSort === 'difficulty_asc' ||
       selectedSort === 'difficulty_desc' ||
       Boolean(selectedSeriesId) ||
+      Boolean(selectedComposerId) ||
       Boolean(selectedGenreId) ||
       selectedConsole !== 'All');
-  const ratingKey = `${debouncedQuery}|${selectedConsole}|${selectedSeriesId ?? ''}|${selectedGenreId ?? ''}|${selectedSort}`;
+  const ratingKey = `${debouncedQuery}|${selectedConsole}|${selectedSeriesId ?? ''}|${selectedComposerId ?? ''}|${selectedGenreId ?? ''}|${selectedSort}`;
   const tabsRef = useRef(allTabs);
   tabsRef.current = allTabs;
   const dataCount = allTabs.length;
@@ -285,6 +299,7 @@ export default function BrowseScreen() {
     setSelectedDifficulty('All');
     setSelectedSortLabel('Default');
     setSelectedSeriesId(null);
+    setSelectedComposerId(null);
     setSelectedGenreId(null);
   };
 
@@ -301,18 +316,38 @@ export default function BrowseScreen() {
           ? `${syncStatus.totalIndexed} cached`
           : 'Ready';
 
-  const listCols = width >= 860 ? 2 : 1;
-  const gridCols = width >= 980 ? 4 : width >= 640 ? 3 : 2;
+  const listCols = isWide ? 1 : width >= 860 ? 2 : 1;
+  const gridCols = isWide ? 2 : width >= 640 ? 3 : 2;
+
+  const openTab = (tabId: string) => {
+    if (isWide) {
+      setSelectedPreviewTabId(tabId);
+      return;
+    }
+    router.push({
+      pathname: '/tab/[id]',
+      params: { id: encodeURIComponent(tabId) },
+    });
+  };
 
   const consoleOptions = useMemo(() => {
     return ['All', ...CONSOLE_CATALOG.map((c) => c.name)];
   }, []);
 
   const seriesCounts = discoveryCounts?.series ?? {};
+  const composerCounts = discoveryCounts?.composers ?? {};
   const genreCounts = discoveryCounts?.genres ?? {};
 
   const activeSeries = selectedSeriesId ? getSeriesById(selectedSeriesId) : undefined;
+  const activeComposer = selectedComposerId
+    ? getComposerById(selectedComposerId)
+    : undefined;
   const activeGenre = selectedGenreId ? getGenreById(selectedGenreId) : undefined;
+
+  const groupedTabs = useMemo(
+    () => (groupVersions ? groupTabsBySong(allTabs) : []),
+    [groupVersions, allTabs],
+  );
 
   const activeFilterChips = useMemo(() => {
     const chips: Array<{ key: string; label: string; onClear: () => void }> = [];
@@ -330,11 +365,25 @@ export default function BrowseScreen() {
         onClear: () => setSelectedSeriesId(null),
       });
     }
+    if (activeComposer) {
+      chips.push({
+        key: 'composer',
+        label: activeComposer.name,
+        onClear: () => setSelectedComposerId(null),
+      });
+    }
     if (activeGenre) {
       chips.push({
         key: 'genre',
         label: activeGenre.name,
         onClear: () => setSelectedGenreId(null),
+      });
+    }
+    if (groupVersions) {
+      chips.push({
+        key: 'grouped',
+        label: 'Grouped',
+        onClear: () => setGroupVersions(false),
       });
     }
     if (selectedFormat !== 'All') {
@@ -362,7 +411,9 @@ export default function BrowseScreen() {
   }, [
     selectedConsole,
     activeSeries,
+    activeComposer,
     activeGenre,
+    groupVersions,
     selectedFormat,
     selectedDifficulty,
     selectedSortLabel,
@@ -370,7 +421,8 @@ export default function BrowseScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
-      <View style={styles.container}>
+      <View style={[styles.rootRow, !isWide && styles.rootSingle]}>
+        <View style={[styles.container, isWide && styles.masterSidebar]}>
         {/* Header */}
         <View style={styles.header}>
           <View style={styles.brandRow}>
@@ -548,6 +600,7 @@ export default function BrowseScreen() {
             onSelectConsole={(name) => {
               setSelectedConsole(name);
               setSelectedSeriesId(null);
+              setSelectedComposerId(null);
               setSelectedGenreId(null);
               setViewMode('all');
             }}
@@ -558,6 +611,19 @@ export default function BrowseScreen() {
             seriesCounts={seriesCounts}
             onSelectSeries={(id) => {
               setSelectedSeriesId(id);
+              setSelectedComposerId(null);
+              setSelectedGenreId(null);
+              setSelectedConsole('All');
+              setViewMode('all');
+            }}
+          />
+        ) : viewMode === 'composers' ? (
+          <ComposersGrid
+            numColumns={gridCols}
+            composerCounts={composerCounts}
+            onSelectComposer={(id) => {
+              setSelectedComposerId(id);
+              setSelectedSeriesId(null);
               setSelectedGenreId(null);
               setSelectedConsole('All');
               setViewMode('all');
@@ -570,6 +636,7 @@ export default function BrowseScreen() {
             onSelectGenre={(id) => {
               setSelectedGenreId(id);
               setSelectedSeriesId(null);
+              setSelectedComposerId(null);
               setSelectedConsole('All');
               setViewMode('all');
             }}
@@ -590,6 +657,73 @@ export default function BrowseScreen() {
               <Text style={styles.retryText}>Retry</Text>
             </Pressable>
           </View>
+        ) : groupVersions ? (
+          <FlatList
+            key={`grouped-cols-${listCols}`}
+            data={groupedTabs}
+            numColumns={listCols}
+            keyExtractor={(item) => item.groupKey}
+            contentContainerStyle={styles.listContent}
+            columnWrapperStyle={listCols > 1 ? styles.columnWrap : undefined}
+            ListHeaderComponent={
+              <View style={styles.resultHeaderRow}>
+                <Text style={styles.resultCount}>
+                  {hasNextPage
+                    ? `${groupedTabs.length} songs from ${allTabs.length} of ${totalTabs} tabs`
+                    : `${groupedTabs.length} ${groupedTabs.length === 1 ? 'song' : 'songs'} (${totalTabs} versions)`}
+                </Text>
+                {ratingProgress.active && ratingProgress.total > 0 ? (
+                  <View style={styles.ratingStatusPill}>
+                    <ActivityIndicator size={10} color={darkPalette.accent} />
+                    <Text style={styles.ratingStatusText}>
+                      Estimating {ratingProgress.done}/{ratingProgress.total}…
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            }
+            ListFooterComponent={
+              hasNextPage ? (
+                <Pressable
+                  onPress={() => void fetchNextPage()}
+                  disabled={isFetchingNextPage}
+                  style={[styles.loadMoreBtn, isFetchingNextPage && { opacity: 0.6 }]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.loadMoreText}>
+                    {isFetchingNextPage
+                      ? 'Loading more…'
+                      : `Load More (${Math.max(0, totalTabs - allTabs.length)} remaining)`}
+                  </Text>
+                </Pressable>
+              ) : null
+            }
+            ListEmptyComponent={
+              <View style={styles.center}>
+                <Ionicons name="search-outline" size={28} color={darkPalette.textMuted} />
+                <Text style={styles.emptyTitle}>No matching tabs</Text>
+                <Text style={styles.centerText}>
+                  Try clearing a filter chip or searching another game or system.
+                </Text>
+                {activeFilterChips.length > 0 ? (
+                  <Pressable onPress={handleResetFilters} style={styles.retryBtn}>
+                    <Text style={styles.retryText}>Clear Filters</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            }
+            renderItem={({ item }) => (
+              <View style={listCols > 1 ? styles.gridItem : styles.fullItem}>
+                <SongGroupCard
+                  group={item}
+                  isFavorite={isFavorite}
+                  activeRatingId={ratingProgress.active ? ratingProgress.currentId : null}
+                  onToggleFavorite={toggleFavorite}
+                  onPressTab={(tab) => openTab(tab.id)}
+                />
+              </View>
+            )}
+          />
         ) : (
           <FlatList
             key={`cols-${listCols}`}
@@ -651,18 +785,39 @@ export default function BrowseScreen() {
                   tab={item}
                   isFavorite={isFavorite(item.id)}
                   isRating={ratingProgress.active && ratingProgress.currentId === item.id}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/tab/[id]',
-                      params: { id: encodeURIComponent(item.id) },
-                    })
-                  }
+                  onPress={() => openTab(item.id)}
                   onToggleFavorite={() => toggleFavorite(item)}
                 />
               </View>
             )}
           />
         )}
+        </View>
+
+        {isWide ? (
+          <View style={styles.detailPane}>
+            {selectedPreviewTabId ? (
+              <TabReaderWorkspace
+                tabId={selectedPreviewTabId}
+                embedded
+                onOpenFullStudio={() =>
+                  router.push({
+                    pathname: '/tab/[id]',
+                    params: { id: encodeURIComponent(selectedPreviewTabId) },
+                  })
+                }
+              />
+            ) : (
+              <View style={styles.detailEmpty}>
+                <Ionicons name="musical-notes-outline" size={38} color={darkPalette.textMuted} />
+                <Text style={styles.detailEmptyTitle}>Select a tab to preview</Text>
+                <Text style={styles.centerText}>
+                  Audition songs right here, or click Full Studio for the two-pane practice view.
+                </Text>
+              </View>
+            )}
+          </View>
+        ) : null}
       </View>
 
       {/* Filter & Sort Bottom Sheet */}
@@ -678,6 +833,8 @@ export default function BrowseScreen() {
         onSelectDifficulty={setSelectedDifficulty}
         selectedSortLabel={selectedSortLabel}
         onSelectSortLabel={setSelectedSortLabel}
+        groupVersions={groupVersions}
+        onToggleGroupVersions={setGroupVersions}
         onReset={handleResetFilters}
       />
 
@@ -739,6 +896,13 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: darkPalette.bg,
   },
+  rootRow: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  rootSingle: {
+    flexDirection: 'column',
+  },
   container: {
     flex: 1,
     width: '100%',
@@ -747,6 +911,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 10,
     gap: 9,
+  },
+  masterSidebar: {
+    flex: 0,
+    width: 360,
+    maxWidth: 360,
+    alignSelf: 'stretch',
+    borderRightWidth: 1,
+    borderRightColor: darkPalette.border,
+  },
+  detailPane: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: darkPalette.bg,
+  },
+  detailEmpty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+    gap: 10,
+  },
+  detailEmptyTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: darkPalette.text,
   },
   header: {
     flexDirection: 'row',

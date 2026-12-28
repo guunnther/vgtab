@@ -235,4 +235,43 @@ describe('alphaTab round-trip for compiled ASCII fixtures', () => {
     expect(cMand.tuning).toEqual(['E5', 'A4', 'D4', 'G3']);
     expect(cMand.tuning.length).toBe(4);
   });
+
+  it('exports compiled Gerudo Valley ASCII to .gp, .mid (MThd), and .tex round-trip', () => {
+    const gerudo = getAllLocalFixtureTabs().find(
+      (t) => t.id === 'local:zelda-oot-gerudo-valley',
+    );
+    expect(gerudo?.rawContent).toBeTruthy();
+
+    const compiled = compileAsciiToAlphaTex(gerudo!.rawContent, {
+      title: gerudo!.songTitle,
+      tuningHint: gerudo!.tuning,
+    });
+    expect(compiled.alphaTex).not.toBeNull();
+
+    const settings = new alphaTab.Settings();
+    const importer = new alphaTab.importer.AlphaTexImporter();
+    importer.initFromString(compiled.alphaTex!, settings);
+    const score = importer.readScore();
+
+    // 1. Export .gp via Gp7Exporter and re-import cleanly
+    const gpBytes = new alphaTab.exporter.Gp7Exporter().export(score, settings);
+    expect(gpBytes.byteLength).toBeGreaterThan(200);
+    const reimported = alphaTab.importer.ScoreLoader.loadScoreFromBytes(gpBytes);
+    expect(reimported.masterBars.length).toBe(compiled.totalBars);
+
+    // 2. Export multi-track .mid and verify ASCII "MThd" header
+    const midiFile = new alphaTab.midi.MidiFile();
+    midiFile.format = alphaTab.midi.MidiFileFormat.MultiTrack;
+    const handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile, true);
+    new alphaTab.midi.MidiFileGenerator(score, settings, handler).generate();
+    const midBytes = midiFile.toBinary();
+    expect(Buffer.from(midBytes.subarray(0, 4)).toString('ascii')).toBe('MThd');
+
+    // 3. Export .tex via AlphaTexExporter (alphaTab v1.9.0)
+    const exportedTex = new alphaTab.exporter.AlphaTexExporter().exportToString(
+      reimported,
+      settings,
+    );
+    expect(exportedTex.length).toBeGreaterThan(50);
+  });
 });

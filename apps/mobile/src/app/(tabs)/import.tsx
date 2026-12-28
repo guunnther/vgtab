@@ -16,7 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DIFFICULTY_ESTIMATOR_VERSION,
   estimateAsciiDifficulty,
-  isGuitarProFormat,
+  isAlphaTabScoreFormat,
   normalizeConsole,
   type TabFormat,
   type UnifiedTab,
@@ -35,7 +35,35 @@ function detectFormat(filename: string): TabFormat | null {
   if (lower.endsWith('.gp5')) return 'gp5';
   if (lower.endsWith('.gpx')) return 'gpx';
   if (lower.endsWith('.gp')) return 'gp';
+  if (lower.endsWith('.musicxml') || lower.endsWith('.xml')) return 'musicxml';
+  if (lower.endsWith('.mxl')) return 'mxl';
+  if (lower.endsWith('.capx')) return 'capx';
+  if (lower.endsWith('.tex')) return 'tex';
   return null;
+}
+
+function isMusicXmlHeader(textSample: string): boolean {
+  const stripped = textSample.replace(/^\uFEFF/, '');
+  return /<score-partwise\b|<score-timewise\b/i.test(stripped);
+}
+
+function decodeFirstBytesUtf8(bytes: Uint8Array): string {
+  const slice = bytes.subarray(0, 512);
+  if (typeof TextDecoder !== 'undefined') {
+    return new TextDecoder('utf-8', { fatal: false }).decode(slice);
+  }
+  let s = '';
+  for (let i = 0; i < slice.length; i++) s += String.fromCharCode(slice[i]);
+  return s;
+}
+
+function base64HeadToUtf8(base64: string): string {
+  const prefix = base64.slice(0, 720);
+  const padLen = (4 - (prefix.length % 4)) % 4;
+  const bin = atob(prefix + '='.repeat(padLen));
+  const bytes = new Uint8Array(Math.min(512, bin.length));
+  for (let i = 0; i < bytes.length; i++) bytes[i] = bin.charCodeAt(i);
+  return decodeFirstBytesUtf8(bytes);
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -80,29 +108,37 @@ export default function ImportScreen() {
       if (!detected) {
         setStatusMsg({
           type: 'error',
-          text: 'Supported formats: .txt, .tab, .gp3, .gp4, .gp5, .gpx, .gp',
+          text: 'Supported formats: .txt, .tab, .gp3, .gp4, .gp5, .gpx, .gp, .musicxml, .xml, .mxl, .capx, .tex',
         });
         return;
       }
 
-      const isGp = isGuitarProFormat(detected);
-      const maxBytes = isGp ? MAX_GP_BYTES : MAX_ASCII_BYTES;
+      const isXmlFile = asset.name.toLowerCase().endsWith('.xml');
+      const isBinaryScore = isAlphaTabScoreFormat(detected) && detected !== 'tex';
+      const maxBytes = isBinaryScore ? MAX_GP_BYTES : MAX_ASCII_BYTES;
       if (typeof asset.size === 'number' && asset.size > maxBytes) {
         setStatusMsg({
           type: 'error',
-          text: `File is too large (max ${isGp ? '10 MB' : '2 MB'} for ${isGp ? 'Guitar Pro' : 'ASCII'} files).`,
+          text: `File is too large (max ${isBinaryScore ? '10 MB' : '2 MB'} for ${isBinaryScore ? 'score' : 'text'} files).`,
         });
         return;
       }
 
       const cleanTitle = asset.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
 
-      if (isGp) {
+      if (isBinaryScore) {
         let b64: string;
         if (Platform.OS === 'web' && asset.file) {
           const buf = await asset.file.arrayBuffer();
           if (buf.byteLength > MAX_GP_BYTES) {
             setStatusMsg({ type: 'error', text: 'File is too large (max 10 MB).' });
+            return;
+          }
+          if (isXmlFile && !isMusicXmlHeader(decodeFirstBytesUtf8(new Uint8Array(buf)))) {
+            setStatusMsg({
+              type: 'error',
+              text: 'Only MusicXML .xml files containing <score-partwise> or <score-timewise> are supported.',
+            });
             return;
           }
           b64 = arrayBufferToBase64(buf);
@@ -113,6 +149,13 @@ export default function ImportScreen() {
             setStatusMsg({ type: 'error', text: 'File is too large (max 10 MB).' });
             return;
           }
+          if (isXmlFile && !isMusicXmlHeader(decodeFirstBytesUtf8(new Uint8Array(buf)))) {
+            setStatusMsg({
+              type: 'error',
+              text: 'Only MusicXML .xml files containing <score-partwise> or <score-timewise> are supported.',
+            });
+            return;
+          }
           b64 = arrayBufferToBase64(buf);
         } else {
           b64 = await FileSystem.readAsStringAsync(asset.uri, {
@@ -120,6 +163,13 @@ export default function ImportScreen() {
           });
           if (Math.ceil((b64.length * 3) / 4) > MAX_GP_BYTES) {
             setStatusMsg({ type: 'error', text: 'File is too large (max 10 MB).' });
+            return;
+          }
+          if (isXmlFile && !isMusicXmlHeader(base64HeadToUtf8(b64))) {
+            setStatusMsg({
+              type: 'error',
+              text: 'Only MusicXML .xml files containing <score-partwise> or <score-timewise> are supported.',
+            });
             return;
           }
         }
@@ -141,7 +191,7 @@ export default function ImportScreen() {
           });
         }
         if (txt.length > MAX_ASCII_BYTES) {
-          setStatusMsg({ type: 'error', text: 'ASCII tab file is too large (max 2 MB).' });
+          setStatusMsg({ type: 'error', text: 'Text tab file is too large (max 2 MB).' });
           return;
         }
         setPickedName(asset.name);
@@ -223,7 +273,7 @@ export default function ImportScreen() {
         <View style={styles.header}>
           <Text style={styles.title}>Import Local Tab</Text>
           <Text style={styles.subtitle}>
-            Add your own .txt ASCII tabs or .gp3/.gp4/.gp5/.gpx Guitar Pro files for offline reading.
+            Add your own .txt/.tab ASCII tabs, Guitar Pro (.gp3–.gp), MusicXML (.musicxml/.xml/.mxl), Capella (.capx), or alphaTex (.tex) files for offline reading.
           </Text>
         </View>
 
@@ -238,7 +288,7 @@ export default function ImportScreen() {
           <Text style={styles.dropHint}>
             {pickedName
               ? `Detected format: ${format.toUpperCase()} • Tap to change`
-              : 'Supports .txt, .tab, .gp3, .gp4, .gp5, .gpx, .gp'}
+              : 'Supports .txt, .tab, .gp3–.gp, .musicxml, .xml, .mxl, .capx, .tex'}
           </Text>
         </Pressable>
 
