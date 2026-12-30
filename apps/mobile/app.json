@@ -2,7 +2,7 @@
   "expo": {
     "name": "VGTab",
     "slug": "vgtab",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "scheme": "vgtab",
     "orientation": "default",
     "userInterfaceStyle": "dark",
@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.vgtab.app",
-      "versionCode": 6,
+      "versionCode": 9,
       "edgeToEdgeEnabled": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

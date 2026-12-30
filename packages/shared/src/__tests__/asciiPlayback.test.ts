@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  GUITAR_VOICES,
+  TONE_PROFILE_OPTIONS,
+  autoToneProfileForScore,
   compileAsciiToAlphaTex,
   extractPlaybackMetadata,
   getSoundingNotesAtBarProgress,
   interpolateAnchorProgress,
+  normalizeGuitarVoiceId,
 } from '../asciiPlayback';
 
 describe('asciiPlayback compiler', () => {
@@ -168,5 +172,71 @@ describe('asciiPlayback compiler', () => {
     expect(getSoundingNotesAtBarProgress(measure, 0.3)[0]?.fret).toBe(5);
     expect(getSoundingNotesAtBarProgress(measure, 0.8)[0]?.fret).toBe(7);
     expect(getSoundingNotesAtBarProgress(measure, 1.0)[0]?.fret).toBe(7);
+  });
+
+  it('exposes 8 guitar/bass voices with valid tone defaults and migrates legacy bass id', () => {
+    expect(GUITAR_VOICES).toHaveLength(8);
+    expect(GUITAR_VOICES.map((v) => v.id)).toEqual([
+      'steel',
+      'nylon',
+      'clean',
+      'jazz',
+      'overdrive',
+      'lead',
+      'bass-finger',
+      'bass-pick',
+    ]);
+    const validTones = new Set(TONE_PROFILE_OPTIONS.map((t) => t.id));
+    for (const voice of GUITAR_VOICES) {
+      expect(validTones.has(voice.defaultTone)).toBe(true);
+      expect(voice.program).toBeGreaterThanOrEqual(24);
+      expect(voice.program).toBeLessThanOrEqual(34);
+    }
+
+    expect(normalizeGuitarVoiceId('bass')).toBe('bass-finger');
+    expect(normalizeGuitarVoiceId('lead')).toBe('lead');
+    expect(normalizeGuitarVoiceId('unknown')).toBe('steel');
+
+    // Multi-track / percussion safety rule always defaults to acoustic-room
+    expect(
+      autoToneProfileForScore([
+        { isPercussion: false, program: 30 },
+        { isPercussion: true, program: 0 },
+      ]),
+    ).toBe('acoustic-room');
+    expect(
+      autoToneProfileForScore([
+        { isPercussion: false, program: 29 },
+        { isPercussion: false, program: 33 },
+      ]),
+    ).toBe('acoustic-room');
+    expect(autoToneProfileForScore([{ isPercussion: false, program: 29 }])).toBe('overdrive-cab');
+    expect(autoToneProfileForScore([{ isPercussion: false, program: 30 }])).toBe('lead-gain');
+    expect(autoToneProfileForScore([{ isPercussion: false, program: 33 }])).toBe('bass-amp');
+    expect(autoToneProfileForScore([{ isPercussion: false, program: 27 }])).toBe('clean-amp');
+    expect(autoToneProfileForScore([{ isPercussion: false, program: 25 }])).toBe('acoustic-room');
+  });
+
+  it('adds strum, dynamics, and cross-string arpeggio sustain when humanize is true', () => {
+    const raw = [
+      'e|--0-------0-------3-------|',
+      'B|--1---1-------------------|',
+      'G|--0-----------0-------0---|',
+      'D|--2-----------------------|',
+      'A|--3-----------------------|',
+      'E|--------------------------|',
+    ].join('\n');
+
+    const humanized = compileAsciiToAlphaTex(raw, { title: 'Humanize On' });
+    const dry = compileAsciiToAlphaTex(raw, { title: 'Humanize Off', humanize: false });
+
+    expect(humanized.alphaTex).toMatch(/\{[^}]*bd\s+\d+/);
+    expect(humanized.alphaTex).toMatch(/\{[^}]*dy\s+(p|mp|mf|f|ff)/);
+    expect(humanized.alphaTex).toContain('{lr}');
+
+    expect(dry.alphaTex).not.toMatch(/\bbd\s+\d+/);
+    expect(dry.alphaTex).not.toMatch(/\bbu\s+\d+/);
+    expect(dry.alphaTex).not.toMatch(/\bdy\s+(p|mp|mf|f|ff)/);
+    expect(dry.alphaTex).not.toContain('{lr}');
   });
 });

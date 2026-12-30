@@ -24,6 +24,7 @@ import {
   getSoundingNotesAtBarProgress,
   interpolateAnchorCol,
   interpolateAnchorProgress,
+  normalizeGuitarVoiceId,
   parseAsciiTab,
   reflowStaffWithRanges,
   type PlaybackFeel,
@@ -275,12 +276,15 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
     isDarkMode,
     keepAwake,
     isLeftHanded,
+    toneRackEnabled,
+    humanizeAscii,
     autoScrollSpeed,
     incrementFontSize,
     decrementFontSize,
     toggleDarkMode,
     toggleKeepAwake,
     toggleLeftHanded,
+    toggleToneRack,
     setAutoScrollSpeed,
   } = useReaderPrefs();
 
@@ -291,8 +295,8 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
   // Audio synthesis state
   const synthRef = useRef<HiddenSynthBridgeHandle>(null);
   const [audioDrawerOpen, setAudioDrawerOpen] = useState(false);
-  const [voiceId, setVoiceId] = useState<(typeof GUITAR_VOICES)[number]['id']>(
-    initialPrefs?.voiceId ?? 'steel',
+  const [voiceId, setVoiceId] = useState<(typeof GUITAR_VOICES)[number]['id']>(() =>
+    normalizeGuitarVoiceId(initialPrefs?.voiceId),
   );
   const [feel, setFeel] = useState<PlaybackFeel>(initialPrefs?.feel ?? 'normal');
   const [playerReady, setPlayerReady] = useState(false);
@@ -321,6 +325,7 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
 
   const selectedVoice =
     GUITAR_VOICES.find((v) => v.id === voiceId) ?? GUITAR_VOICES[0];
+  const activeToneProfile = toneRackEnabled ? selectedVoice.defaultTone : 'bypass';
 
   const compiled = useMemo(
     () =>
@@ -329,8 +334,9 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
         tuningHint,
         program: selectedVoice.program,
         feel,
+        humanize: humanizeAscii,
       }),
-    [rawContent, title, tuningHint, selectedVoice.program, feel],
+    [rawContent, title, tuningHint, selectedVoice.program, feel, humanizeAscii],
   );
 
   const [bpm, setBpm] = useState(initialPrefs?.bpm ?? (compiled.detectedBpm || 110));
@@ -1177,6 +1183,27 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
                 Select
               </Text>
             </Pressable>
+            <Pressable
+              onPress={toggleToneRack}
+              style={[
+                styles.miniChip,
+                {
+                  borderColor: toneRackEnabled ? palette.accentAlt : palette.border,
+                  backgroundColor: toneRackEnabled ? palette.accentAltSoft : 'transparent',
+                },
+              ]}
+              accessibilityLabel="Toggle Studio DSP tone rack"
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: '700',
+                  color: toneRackEnabled ? palette.accentAlt : palette.textMuted,
+                }}
+              >
+                {toneRackEnabled ? 'Studio DSP: On' : 'Studio DSP: Dry'}
+              </Text>
+            </Pressable>
           </View>
         </View>
       ) : null}
@@ -1360,6 +1387,7 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
           looping={looping}
           metronome={metronome}
           countIn={countIn}
+          toneProfile={activeToneProfile}
           onPlayerReady={setPlayerReady}
           onPlayingChange={setIsPlayingAudio}
           onCursorChange={smoothPlayback.updateFromEngine}
@@ -1782,6 +1810,28 @@ export const AsciiTabReader = forwardRef<AsciiTabReaderHandle, AsciiTabReaderPro
                     }}
                   >
                     Select
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={toggleToneRack}
+                  style={[
+                    styles.miniChip,
+                    {
+                      borderColor: toneRackEnabled ? palette.accentAlt : palette.border,
+                      backgroundColor: toneRackEnabled ? palette.accentAltSoft : 'transparent',
+                    },
+                  ]}
+                  accessibilityLabel="Toggle Studio DSP tone rack"
+                  testID="studio-dsp-toggle"
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: toneRackEnabled ? palette.accentAlt : palette.textMuted,
+                    }}
+                  >
+                    {toneRackEnabled ? 'Studio DSP: On' : 'Studio DSP: Dry'}
                   </Text>
                 </Pressable>
               </View>

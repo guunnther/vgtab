@@ -3,19 +3,83 @@ import type { StaffBlock } from './types';
 
 export type PlaybackFeel = 'half' | 'normal' | 'double';
 
+export type ToneProfileId =
+  | 'acoustic-room'
+  | 'clean-amp'
+  | 'overdrive-cab'
+  | 'lead-gain'
+  | 'bass-amp'
+  | 'bypass';
+
+export interface ToneProfileOption {
+  id: ToneProfileId;
+  label: string;
+}
+
+export const TONE_PROFILE_OPTIONS: readonly ToneProfileOption[] = [
+  { id: 'acoustic-room', label: 'Room' },
+  { id: 'clean-amp', label: 'Clean Amp' },
+  { id: 'overdrive-cab', label: 'Overdrive' },
+  { id: 'lead-gain', label: 'Lead' },
+  { id: 'bass-amp', label: 'Bass Amp' },
+  { id: 'bypass', label: 'Dry' },
+] as const;
+
 export interface GuitarVoiceOption {
-  id: 'steel' | 'nylon' | 'clean' | 'overdrive' | 'bass';
+  id:
+    | 'steel'
+    | 'nylon'
+    | 'clean'
+    | 'jazz'
+    | 'overdrive'
+    | 'lead'
+    | 'bass-finger'
+    | 'bass-pick';
   label: string;
   program: number;
+  defaultTone: ToneProfileId;
 }
 
 export const GUITAR_VOICES: readonly GuitarVoiceOption[] = [
-  { id: 'steel', label: 'Steel', program: 25 },
-  { id: 'nylon', label: 'Nylon', program: 24 },
-  { id: 'clean', label: 'Clean', program: 27 },
-  { id: 'overdrive', label: 'Overdrive', program: 29 },
-  { id: 'bass', label: 'Bass', program: 33 },
+  { id: 'steel', label: 'Steel', program: 25, defaultTone: 'acoustic-room' },
+  { id: 'nylon', label: 'Nylon', program: 24, defaultTone: 'acoustic-room' },
+  { id: 'clean', label: 'Clean', program: 27, defaultTone: 'clean-amp' },
+  { id: 'jazz', label: 'Jazz', program: 26, defaultTone: 'clean-amp' },
+  { id: 'overdrive', label: 'Overdrive', program: 29, defaultTone: 'overdrive-cab' },
+  { id: 'lead', label: 'Lead', program: 30, defaultTone: 'lead-gain' },
+  { id: 'bass-finger', label: 'Bass', program: 33, defaultTone: 'bass-amp' },
+  { id: 'bass-pick', label: 'Pick Bass', program: 34, defaultTone: 'bass-amp' },
 ] as const;
+
+/**
+ * Upgrade persisted legacy voice IDs (e.g. `'bass'` -> `'bass-finger'`) so
+ * existing user preferences keep working across the expanded voice catalog.
+ */
+export function normalizeGuitarVoiceId(raw?: string | null): GuitarVoiceOption['id'] {
+  if (raw === 'bass') return 'bass-finger';
+  const match = GUITAR_VOICES.find((v) => v.id === raw);
+  return match ? match.id : 'steel';
+}
+
+/**
+ * Choose a safe default DSP tone profile for a Guitar Pro / alphaTab score.
+ * Multi-track and percussion scores always default to `'acoustic-room'` so
+ * drums and bass never run through overdrive or guitar cabinet clipping.
+ */
+export function autoToneProfileForScore(
+  tracks: ReadonlyArray<{ isPercussion: boolean; program: number }>,
+): ToneProfileId {
+  if (tracks.length === 0) return 'acoustic-room';
+  if (tracks.length > 1 || tracks.some((t) => t.isPercussion)) {
+    return 'acoustic-room';
+  }
+  const program = tracks[0].program;
+  if (program === 29) return 'overdrive-cab';
+  if (program === 30) return 'lead-gain';
+  if (program >= 32 && program <= 39) return 'bass-amp';
+  if (program >= 26 && program <= 28) return 'clean-amp';
+  return 'acoustic-room';
+}
 
 export type PlaybackTechnique =
   | 'normal'
@@ -46,6 +110,8 @@ export interface PlaybackNote {
   letRing?: boolean;
 }
 
+export type DynamicLevel = 'p' | 'mp' | 'mf' | 'f' | 'ff';
+
 export interface PlaybackEvent {
   columnIndex: number;
   /** Quantized alphaTex duration denominator: 1, 2, 4, 8, 16, or 32 */
@@ -57,6 +123,10 @@ export interface PlaybackEvent {
   /** True when event is a rest (leading dash gap before first note in a bar) */
   isRest: boolean;
   notes: PlaybackNote[];
+  /** Humanized beat-level brush/strum effect emitted on chords (`bd` down, `bu` up) */
+  brush?: { direction: 'bd' | 'bu'; durationTicks: number };
+  /** Humanized beat-level dynamic marking (`dy p|mp|mf|f|ff`) */
+  dynamic?: DynamicLevel;
 }
 
 export interface PlaybackMeasure {
@@ -112,6 +182,8 @@ export interface CompileAsciiOptions {
   bpmOverride?: number;
   program?: number;
   feel?: PlaybackFeel;
+  /** Adds subtle chord strum spread, beat-accent dynamics, and cross-string arpeggio sustain (default `true`). */
+  humanize?: boolean;
 }
 
 const STANDARD_6_TUNING = ['E4', 'B3', 'G3', 'D3', 'A2', 'E2'];
@@ -680,16 +752,101 @@ function formatNoteToken(note: PlaybackNote): string {
   return `${base}{${effects.join(' ')}}`;
 }
 
+function applyBarHumanization(
+  events: PlaybackEvent[],
+  stringCount: number,
+): PlaybackEvent[] {
+  let offsetUnits = 0;
+  let prevSingleString: number | null = null;
+  let prevWasSlur = false;
+
+  return events.map((ev, i) => {
+    const units = ev.sixteenthUnits ?? 4;
+    const currOffset = offsetUnits;
+    offsetUnits += units;
+
+    if (ev.isRest || ev.notes.length === 0) {
+      prevSingleString = null;
+      prevWasSlur = false;
+      return ev;
+    }
+
+    // 1. Chord strum spread for >= 3 simultaneous non-dead notes
+    let brush: PlaybackEvent['brush'] | undefined;
+    const pitchedNotes = ev.notes.filter((n) => n.technique !== 'dead');
+    if (pitchedNotes.length >= 3) {
+      const isDownbeat = currOffset === 0 || currOffset % 4 === 0;
+      const maxSpread = units <= 1 ? 16 : units === 2 ? 28 : pitchedNotes.length >= 4 ? 40 : 32;
+      brush = {
+        direction: isDownbeat ? 'bd' : 'bu',
+        durationTicks: maxSpread,
+      };
+    }
+
+    // 2. Beat-position dynamic accents (brings multi-velocity SoundFont layers to life)
+    const hasBassRoot = ev.notes.some((n) => n.alphaString >= Math.max(1, stringCount - 1));
+    const allGhost = ev.notes.every((n) => n.technique === 'ghost');
+    let dynamic: DynamicLevel;
+    if (allGhost) {
+      dynamic = 'p';
+    } else if (currOffset === 0) {
+      dynamic = prevWasSlur ? 'mf' : 'f';
+    } else if (currOffset % 4 === 0 || hasBassRoot) {
+      dynamic = prevWasSlur ? 'mp' : 'mf';
+    } else {
+      dynamic = prevWasSlur ? 'p' : 'mp';
+    }
+
+    // 3. Smart cross-string arpeggio sustain (`{lr}`) on unmuted single-note runs
+    let notes = ev.notes;
+    if (ev.notes.length === 1) {
+      const n = ev.notes[0];
+      const nextEv = i + 1 < events.length ? events[i + 1] : null;
+      const nextSingleString =
+        nextEv && !nextEv.isRest && nextEv.notes.length === 1
+          ? nextEv.notes[0].alphaString
+          : null;
+      const differsFromPrev = prevSingleString !== null && prevSingleString !== n.alphaString;
+      const differsFromNext = nextSingleString !== null && nextSingleString !== n.alphaString;
+      if (
+        !n.palmMute &&
+        !n.letRing &&
+        n.technique !== 'dead' &&
+        (differsFromPrev || differsFromNext)
+      ) {
+        notes = [{ ...n, letRing: true }];
+      }
+      prevSingleString = n.alphaString;
+      prevWasSlur = n.technique === 'hammer' || n.technique === 'pull';
+    } else {
+      prevSingleString = null;
+      prevWasSlur = false;
+    }
+
+    return {
+      ...ev,
+      notes,
+      brush,
+      dynamic,
+    };
+  });
+}
+
 function formatEventToken(ev: PlaybackEvent): string {
   const durPrefix = `:${ev.durationDenom}`;
-  const dotSuffix = ev.dotted ? '{d}' : '';
-  if (ev.isRest) return `${durPrefix} r${dotSuffix}`;
+  const beatEffects: string[] = [];
+  if (ev.dotted) beatEffects.push('d');
+  if (ev.brush) beatEffects.push(`${ev.brush.direction} ${ev.brush.durationTicks}`);
+  if (ev.dynamic) beatEffects.push(`dy ${ev.dynamic}`);
+  const beatSuffix = beatEffects.length > 0 ? `{${beatEffects.join(' ')}}` : '';
+
+  if (ev.isRest) return `${durPrefix} r${ev.dotted ? '{d}' : ''}`;
   if (ev.notes.length === 1) {
-    return `${durPrefix} ${formatNoteToken(ev.notes[0])}${dotSuffix}`;
+    return `${durPrefix} ${formatNoteToken(ev.notes[0])}${beatSuffix}`;
   }
-  // Chord group :dur (note.string{effects} note.string{effects} ...){d?}
+  // Chord group :dur (note.string{effects} note.string{effects} ...){beatEffects?}
   const inside = ev.notes.map((n) => formatNoteToken(n)).join(' ');
-  return `${durPrefix} (${inside})${dotSuffix}`;
+  return `${durPrefix} (${inside})${beatSuffix}`;
 }
 
 /**
@@ -737,6 +894,7 @@ export function compileAsciiToAlphaTex(
   const bpm = options.bpmOverride ?? meta.bpm;
   const feel = options.feel ?? 'normal';
   const program = options.program ?? GUITAR_VOICES[0].program;
+  const humanize = options.humanize ?? true;
 
   const parsedMeasures: ParsedFullMeasure[] = [];
   for (const { staffIndex, staff, annotations } of staves) {
@@ -782,6 +940,9 @@ export function compileAsciiToAlphaTex(
     const bars = partitionMeasureIntoBars(events, pm.width);
 
     for (const bar of bars) {
+      const barEvents = humanize
+        ? applyBarHumanization(bar.events, firstStringCount)
+        : bar.events;
       const ts = exactTimeSignatureForUnits(bar.totalUnits);
       const tsKey = `${ts.num}/${ts.denom}`;
       const tsPrefix = tsKey !== lastTsKey ? `\\ts ${ts.num} ${ts.denom} ` : '';
@@ -792,14 +953,14 @@ export function compileAsciiToAlphaTex(
       const totalUnitsSafe = Math.max(1, bar.totalUnits);
       const anchors: BarCursorAnchor[] = [];
       let cumUnits = 0;
-      for (const ev of bar.events) {
+      for (const ev of barEvents) {
         anchors.push({
           progress: cumUnits / totalUnitsSafe,
           col: ev.columnIndex,
         });
         cumUnits += ev.sixteenthUnits ?? 4;
       }
-      const lastEventCol = bar.events[bar.events.length - 1]?.columnIndex ?? bar.startCol;
+      const lastEventCol = barEvents[barEvents.length - 1]?.columnIndex ?? bar.startCol;
       const activeEndCol = Math.min(
         bar.endCol,
         Math.max(lastEventCol + 1, lastEventCol + Math.max(2, medianGap * 2)),
@@ -814,7 +975,7 @@ export function compileAsciiToAlphaTex(
         staffIndex: pm.staffIndex,
         measureIndex: pm.measureIndex,
         width: Math.max(1, bar.endCol - bar.startCol),
-        events: bar.events,
+        events: barEvents,
       });
       barToStaffMap.push({
         staffIndex: pm.staffIndex,
@@ -826,7 +987,7 @@ export function compileAsciiToAlphaTex(
         durationMs,
       });
 
-      const tokens = bar.events.map(formatEventToken).join(' ');
+      const tokens = barEvents.map(formatEventToken).join(' ');
       barStrings.push(`${tsPrefix}${tokens}`);
       totalBeats += barBeats;
     }

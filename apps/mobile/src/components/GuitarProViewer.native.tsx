@@ -5,6 +5,11 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import {
+  TONE_PROFILE_OPTIONS,
+  autoToneProfileForScore,
+  type ToneProfileId,
+} from '@vgtab/shared';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { buildAlphaTabHtml } from '@/lib/alphatabHtml';
 import { resolveApiAssetUrl } from '@/lib/api';
@@ -52,7 +57,14 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     },
     ref,
   ) {
-  const { palette, toggleDarkMode, isLeftHanded, toggleLeftHanded } = useReaderPrefs();
+  const {
+    palette,
+    toggleDarkMode,
+    isLeftHanded,
+    toggleLeftHanded,
+    toneRackEnabled,
+    toggleToneRack,
+  } = useReaderPrefs();
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
 
@@ -97,6 +109,20 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
   const [showFretboard, setShowFretboard] = useState(false);
   const [activeNotes, setActiveNotes] = useState<FretboardNote[]>([]);
   const [studioCollapsed, setStudioCollapsed] = useState(false);
+  const [toneOverride, setToneOverride] = useState<'auto' | ToneProfileId>('auto');
+  const [toneDrawerOpen, setToneDrawerOpen] = useState(false);
+  const autoTone = useMemo(() => autoToneProfileForScore(tracks), [tracks]);
+  const effectiveToneProfile: ToneProfileId = !toneRackEnabled
+    ? 'bypass'
+    : toneOverride !== 'auto'
+      ? toneOverride
+      : autoTone;
+  const activeToneLabel =
+    toneOverride === 'auto'
+      ? !toneRackEnabled
+        ? 'Dry'
+        : `Auto ${TONE_PROFILE_OPTIONS.find((o) => o.id === autoTone)?.label ?? 'Room'}`
+      : TONE_PROFILE_OPTIONS.find((o) => o.id === toneOverride)?.label ?? 'Room';
   const smoothPlayback = useSmoothPlayback(playing);
   const lastSpeedSentRef = useRef(0);
   const lastVolSentRef = useRef<Record<number, number>>({});
@@ -317,6 +343,24 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     if (!ready) return;
     sendToWebView({ type: 'setTheme', dark: isDarkMode });
   }, [ready, isDarkMode, sendToWebView]);
+
+  useEffect(() => {
+    if (!ready) return;
+    sendToWebView({ type: 'setToneProfile', payload: effectiveToneProfile });
+  }, [ready, effectiveToneProfile, tracks.length, sendToWebView]);
+
+  const handleSelectTone = useCallback(
+    (choice: 'auto' | ToneProfileId) => {
+      if (choice === 'bypass') {
+        if (toneRackEnabled) toggleToneRack();
+        setToneOverride('auto');
+        return;
+      }
+      if (!toneRackEnabled) toggleToneRack();
+      setToneOverride(choice);
+    },
+    [toneRackEnabled, toggleToneRack],
+  );
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     try {
@@ -562,6 +606,48 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
               1-4
             </Text>
           </Pressable>
+        </View>
+        <Text style={[styles.studioGroupLabel, { color: palette.textMuted, marginTop: 2 }]}>
+          Tone ({activeToneLabel})
+        </Text>
+        <View style={styles.studioWrapRow}>
+          <Pressable
+            onPress={() => handleSelectTone('auto')}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.border,
+                backgroundColor: toneRackEnabled && toneOverride === 'auto' ? palette.accentSoft : 'transparent',
+              },
+            ]}
+          >
+            <Text style={{ fontSize: 10.5, fontWeight: '700', color: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.textMuted }}>
+              Auto
+            </Text>
+          </Pressable>
+          {TONE_PROFILE_OPTIONS.map((opt) => {
+            const active =
+              opt.id === 'bypass'
+                ? !toneRackEnabled
+                : toneRackEnabled && toneOverride === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                onPress={() => handleSelectTone(opt.id)}
+                style={[
+                  styles.chipBtn,
+                  {
+                    borderColor: active ? palette.accentAlt : palette.border,
+                    backgroundColor: active ? palette.accentAltSoft : 'transparent',
+                  },
+                ]}
+              >
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: active ? palette.accentAlt : palette.textMuted }}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -997,6 +1083,28 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
           </Pressable>
 
           <Pressable
+            onPress={() => setToneDrawerOpen((v) => !v)}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: toneDrawerOpen || !toneRackEnabled ? palette.accentAlt : palette.border,
+                backgroundColor: toneDrawerOpen ? palette.accentAltSoft : 'transparent',
+              },
+            ]}
+            accessibilityLabel="Select DSP tone profile"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: toneDrawerOpen || toneRackEnabled ? palette.accentAlt : palette.textMuted,
+              }}
+            >
+              {activeToneLabel}
+            </Text>
+          </Pressable>
+
+          <Pressable
             onPress={toggleDarkMode}
             style={[styles.iconBtn, { borderColor: palette.border, marginLeft: 'auto' }]}
           >
@@ -1007,6 +1115,52 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             />
           </Pressable>
         </View>
+
+        {toneDrawerOpen ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingTop: 2 }}
+          >
+            <Pressable
+              onPress={() => handleSelectTone('auto')}
+              style={[
+                styles.chipBtn,
+                {
+                  borderColor: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.border,
+                  backgroundColor: toneRackEnabled && toneOverride === 'auto' ? palette.accentSoft : 'transparent',
+                },
+              ]}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.textMuted }}>
+                Auto ({TONE_PROFILE_OPTIONS.find((o) => o.id === autoTone)?.label ?? 'Room'})
+              </Text>
+            </Pressable>
+            {TONE_PROFILE_OPTIONS.map((opt) => {
+              const active =
+                opt.id === 'bypass'
+                  ? !toneRackEnabled
+                  : toneRackEnabled && toneOverride === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => handleSelectTone(opt.id)}
+                  style={[
+                    styles.chipBtn,
+                    {
+                      borderColor: active ? palette.accentAlt : palette.border,
+                      backgroundColor: active ? palette.accentAltSoft : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: active ? palette.accentAlt : palette.textMuted }}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         {loopDrawerOpen ? (
           <View

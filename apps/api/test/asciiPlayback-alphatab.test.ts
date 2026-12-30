@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as alphaTab from '@coderline/alphatab';
-import { compileAsciiToAlphaTex } from '@vgtab/shared';
+import { GUITAR_VOICES, compileAsciiToAlphaTex } from '@vgtab/shared';
 import { getAllLocalFixtureTabs } from '../src/adapters/localFixtures';
 
 describe('alphaTab round-trip for compiled ASCII fixtures', () => {
@@ -273,5 +273,59 @@ describe('alphaTab round-trip for compiled ASCII fixtures', () => {
       settings,
     );
     expect(exportedTex.length).toBeGreaterThan(50);
+  });
+
+  it('round-trips all 8 voices with humanize true/false cleanly through MidiFileGenerator', () => {
+    const chordAndArp = [
+      'Tempo: 120 BPM',
+      'e|--0---0-------0-------3---5---|',
+      'B|--1---1---1-------------------|',
+      'G|--0---0-----------0-----------|',
+      'D|--2---2-----------------------|',
+      'A|--3---3-----------------------|',
+      'E|------------------------------|',
+    ].join('\n');
+
+    for (const voice of GUITAR_VOICES) {
+      for (const humanize of [true, false]) {
+        const compiled = compileAsciiToAlphaTex(chordAndArp, {
+          title: `Voice ${voice.label} (${humanize ? 'humanized' : 'dry'})`,
+          program: voice.program,
+          humanize,
+        });
+        expect(compiled.alphaTex).not.toBeNull();
+        expect(compiled.alphaTex).toContain(`\\instrument ${voice.program}`);
+
+        const settings = new alphaTab.Settings();
+        const importer = new alphaTab.importer.AlphaTexImporter();
+        importer.initFromString(compiled.alphaTex!, settings);
+        const score = importer.readScore();
+        expect(score.masterBars.length).toBe(compiled.totalBars);
+
+        const midiFile = new alphaTab.midi.MidiFile();
+        const handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile);
+        new alphaTab.midi.MidiFileGenerator(score, settings, handler).generate();
+
+        const noteOns = midiFile.events
+          .filter((ev) => ev.type === alphaTab.midi.MidiEventType.NoteOn)
+          .map((ev) => ev as alphaTab.midi.NoteOnEvent);
+
+        // 5 + 5 + 5 = 15 note-ons across both chords and arpeggio notes
+        expect(noteOns.length).toBe(15);
+
+        if (humanize) {
+          // First chord must have non-zero strum tick spread across strings
+          const firstChordTicks = new Set(noteOns.slice(0, 5).map((n) => n.tick));
+          expect(firstChordTicks.size).toBeGreaterThan(1);
+          // Dynamic accents produce multiple distinct MIDI velocities
+          const velocities = new Set(noteOns.map((n) => n.noteVelocity));
+          expect(velocities.size).toBeGreaterThan(1);
+        } else {
+          // Dry mode keeps simultaneous chord notes locked to identical tick 0
+          const firstChordTicks = new Set(noteOns.slice(0, 5).map((n) => n.tick));
+          expect(firstChordTicks.size).toBe(1);
+        }
+      }
+    }
   });
 });

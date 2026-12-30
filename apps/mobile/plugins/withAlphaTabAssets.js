@@ -3,9 +3,11 @@ const path = require('node:path');
 const { withDangerousMod } = require('expo/config-plugins');
 
 /**
- * Copies alphaTab.min.js, Bravura.woff2, and sonivox.sf3 into
- * Android `app/src/main/assets/alphatab/` during `expo prebuild` so
- * audio playback and score rendering work 100% offline.
+ * Copies alphaTab.min.js, Bravura.woff2, sonivox.sf3, plus VGTab's bundled
+ * HD guitar/bass SoundFont (`vgtab-guitars-hd.sf3`), license notice, and
+ * cabinet/room impulse response `.wav` files into Android
+ * `app/src/main/assets/alphatab/` during `expo prebuild` so playback and DSP
+ * tone shaping work 100% offline.
  */
 module.exports = function withAlphaTabAssets(config) {
   return withDangerousMod(config, [
@@ -16,6 +18,7 @@ module.exports = function withAlphaTabAssets(config) {
         projectRoot,
         '../../node_modules/@coderline/alphatab/dist',
       );
+      const publicAlphaTabDir = path.join(projectRoot, 'public/alphatab');
       const targetDir = path.join(
         mod.modRequest.platformProjectRoot,
         'app/src/main/assets/alphatab',
@@ -44,6 +47,40 @@ module.exports = function withAlphaTabAssets(config) {
       fs.mkdirSync(path.join(targetDir, 'soundfont'), { recursive: true });
       for (const rel of requiredFiles) {
         fs.copyFileSync(path.join(distDir, rel), path.join(targetDir, rel));
+      }
+
+      // Copy bundled HD guitar/bass SoundFont layer and license notice
+      const hdSf3Src = path.join(publicAlphaTabDir, 'soundfont/vgtab-guitars-hd.sf3');
+      if (fs.existsSync(hdSf3Src)) {
+        fs.copyFileSync(
+          hdSf3Src,
+          path.join(targetDir, 'soundfont/vgtab-guitars-hd.sf3'),
+        );
+      } else {
+        console.warn(
+          `[withAlphaTabAssets] Missing ${hdSf3Src}; falling back to sonivox.sf3 only until vgtab-guitars-hd.sf3 is generated.`,
+        );
+      }
+
+      const licenseSrc = path.join(publicAlphaTabDir, 'soundfont/SOUNDFONT_LICENSES.txt');
+      if (fs.existsSync(licenseSrc)) {
+        fs.copyFileSync(
+          licenseSrc,
+          path.join(targetDir, 'soundfont/SOUNDFONT_LICENSES.txt'),
+        );
+      }
+
+      // Copy bundled cabinet & room impulse response WAVs
+      const irSrcDir = path.join(publicAlphaTabDir, 'ir');
+      if (fs.existsSync(irSrcDir)) {
+        const irFiles = fs.readdirSync(irSrcDir).filter((f) => f.toLowerCase().endsWith('.wav'));
+        if (irFiles.length > 0) {
+          const irTargetDir = path.join(targetDir, 'ir');
+          fs.mkdirSync(irTargetDir, { recursive: true });
+          for (const file of irFiles) {
+            fs.copyFileSync(path.join(irSrcDir, file), path.join(irTargetDir, file));
+          }
+        }
       }
 
       return mod;

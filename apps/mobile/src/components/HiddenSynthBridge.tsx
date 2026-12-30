@@ -1,3 +1,5 @@
+import type { ToneProfileId } from '@vgtab/shared';
+
 export interface SynthCursorState {
   currentTime: number;
   endTime: number;
@@ -18,6 +20,7 @@ export interface HiddenSynthBridgeHandle {
   setMetronome: (on: boolean) => void;
   setCountIn: (on: boolean) => void;
   setSpeed: (speed: number) => void;
+  setToneProfile: (profile: ToneProfileId) => void;
   exportScore: (format: 'gp' | 'mid' | 'tex') => Promise<string>;
 }
 
@@ -26,6 +29,7 @@ export interface HiddenSynthBridgeProps {
   looping: boolean;
   metronome: boolean;
   countIn: boolean;
+  toneProfile?: ToneProfileId;
   onPlayerReady?: (ready: boolean) => void;
   onPlayingChange?: (playing: boolean) => void;
   onBarChange?: (barIndex: number) => void;

@@ -1,10 +1,13 @@
+import { ANDROID_IR_URLS, buildInlineDspToneRackJs } from './dspToneRack';
+
 /**
  * Inline self-contained HTML page for alphaTab inside react-native-webview.
  *
- * Uses **zero-worker main-thread `alphaTab.synth.AlphaSynth`** +
- * `AlphaSynthScriptProcessorOutput` + `MidiFileGenerator` so audio synthesis
- * works 100% offline inside Android `file://` WebViews where `blob:` Web Workers
- * and `AudioWorklet` are blocked by Chromium security policy.
+ * Uses **zero-worker main-thread `alphaTab.synth.AlphaSynth`** + custom
+ * `DspScriptProcessorOutput` (Web Audio Tone Rack + layered `sonivox.sf3` /
+ * `vgtab-guitars-hd.sf3`) + `MidiFileGenerator` so audio synthesis works 100%
+ * offline inside Android `file://` WebViews where `blob:` Web Workers and
+ * `AudioWorklet` are blocked by Chromium security policy.
  *
  * NOTE: Asset URLs currently point at Android's `file:///android_asset/alphatab/`.
  * iOS native builds would require copying assets into the Xcode bundle and
@@ -15,6 +18,8 @@ export function buildAlphaTabHtml(
   options: { headless?: boolean } = {},
 ): string {
   const headless = Boolean(options.headless);
+  const dspJs = buildInlineDspToneRackJs();
+  const irUrlsJson = JSON.stringify(ANDROID_IR_URLS);
   const bg = isDarkMode ? '#120F0C' : '#FBF6EC';
   const fg = isDarkMode ? '#FEF3C7' : '#22180F';
   const muted = isDarkMode ? '#A8947A' : '#7C6850';
@@ -74,6 +79,9 @@ export function buildAlphaTabHtml(
       var lastPosEmit = 0;
       var playerReadySent = false;
       var soundFontLoaded = false;
+      var sfStage = 'base';
+      var soundFontLayer = 'base';
+      var currentToneProfile = 'acoustic-room';
       var midiLoaded = false;
       var userLooping = false;
       var hasPlaybackRange = false;
@@ -81,6 +89,8 @@ export function buildAlphaTabHtml(
       var trackBeatTables = [];
       var lastActiveNotesKey = '';
       var PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+      ${dspJs}
 
       function midiToPitchName(midi) {
         if (typeof midi !== 'number' || midi < 0 || isNaN(midi)) return '';
@@ -190,7 +200,7 @@ export function buildAlphaTabHtml(
       function checkReady() {
         if (soundFontLoaded && midiLoaded && !playerReadySent) {
           playerReadySent = true;
-          post({ type: 'playerReady' });
+          post({ type: 'playerReady', soundFontLayer: soundFontLayer });
         }
       }
 
@@ -219,6 +229,36 @@ export function buildAlphaTabHtml(
         api.render();
       }
 
+      function finishSoundFont(layer) {
+        sfStage = 'done';
+        soundFontLayer = layer || 'base';
+        soundFontLoaded = true;
+        checkReady();
+      }
+
+      function loadHdSoundFontLayer() {
+        var hdUrl = 'file:///android_asset/alphatab/soundfont/vgtab-guitars-hd.sf3';
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', hdUrl, true);
+        xhr.responseType = 'arraybuffer';
+        xhr.onload = function () {
+          try {
+            if ((xhr.status === 200 || xhr.status === 0) && xhr.response && xhr.response.byteLength > 0) {
+              sfStage = 'hd';
+              synth.loadSoundFont(new Uint8Array(xhr.response), true);
+            } else {
+              finishSoundFont('base');
+            }
+          } catch (e) {
+            finishSoundFont('base');
+          }
+        };
+        xhr.onerror = function () {
+          finishSoundFont('base');
+        };
+        xhr.send();
+      }
+
       function loadSoundFontLocal() {
         var url = 'file:///android_asset/alphatab/soundfont/sonivox.sf3';
         var xhr = new XMLHttpRequest();
@@ -227,6 +267,7 @@ export function buildAlphaTabHtml(
         xhr.onload = function () {
           try {
             if ((xhr.status === 200 || xhr.status === 0) && xhr.response && xhr.response.byteLength > 0) {
+              sfStage = 'base';
               synth.loadSoundFont(new Uint8Array(xhr.response), false);
             } else {
               post({ type: 'error', message: 'SoundFont load empty (status ' + xhr.status + ')' });
@@ -389,15 +430,28 @@ export function buildAlphaTabHtml(
             }
           });
 
-          // Main-thread zero-worker AlphaSynth engine (instant offline playback on Android!)
-          output = new alphaTab.synth.AlphaSynthScriptProcessorOutput();
+          // Main-thread zero-worker AlphaSynth engine with Web Audio DSP Tone Rack
+          output = __vgtabCreateDspSynthOutput(alphaTab, currentToneProfile);
           synth = new alphaTab.synth.AlphaSynth(output, 500);
+          if (output.loadIrUrls) {
+            output.loadIrUrls(${irUrlsJson}, true);
+          }
 
           synth.soundFontLoaded.on(function () {
-            soundFontLoaded = true;
-            checkReady();
+            if (sfStage === 'base') {
+              loadHdSoundFontLayer();
+            } else if (sfStage === 'hd') {
+              finishSoundFont('hd');
+            } else {
+              finishSoundFont(soundFontLayer);
+            }
           });
           synth.soundFontLoadFailed.on(function (err) {
+            if (sfStage === 'hd') {
+              // Keep base sonivox.sf3 active gracefully if HD layer cannot parse
+              finishSoundFont('base');
+              return;
+            }
             post({ type: 'error', message: 'SoundFont failed: ' + (err && err.message ? err.message : err) });
           });
           synth.midiLoaded.on(function () {
@@ -591,6 +645,9 @@ export function buildAlphaTabHtml(
             if (synth) synth.metronomeVolume = msg.payload ? 1 : 0;
           } else if (msg.type === 'setCountIn') {
             if (synth) synth.countInVolume = msg.payload ? 1 : 0;
+          } else if (msg.type === 'setToneProfile') {
+            currentToneProfile = String(msg.payload || 'acoustic-room');
+            if (output && output.setToneProfile) output.setToneProfile(currentToneProfile);
           } else if (msg.type === 'setTheme') {
             applyTheme(Boolean(msg.dark));
           }

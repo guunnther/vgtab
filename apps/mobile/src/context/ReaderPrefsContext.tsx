@@ -10,6 +10,8 @@ interface PersistedPrefs {
   keepAwake: boolean;
   autoScrollSpeed: number;
   isLeftHanded: boolean;
+  toneRackEnabled: boolean;
+  humanizeAscii: boolean;
 }
 
 const DEFAULT_PREFS: PersistedPrefs = {
@@ -18,6 +20,8 @@ const DEFAULT_PREFS: PersistedPrefs = {
   keepAwake: false,
   autoScrollSpeed: 32,
   isLeftHanded: false,
+  toneRackEnabled: true,
+  humanizeAscii: true,
 };
 
 interface ReaderPrefsContextValue extends PersistedPrefs {
@@ -28,6 +32,8 @@ interface ReaderPrefsContextValue extends PersistedPrefs {
   toggleDarkMode: () => void;
   toggleKeepAwake: () => void;
   toggleLeftHanded: () => void;
+  toggleToneRack: () => void;
+  toggleHumanizeAscii: () => void;
   setAutoScrollSpeed: (speed: number) => void;
 }
 
@@ -64,6 +70,14 @@ export function ReaderPrefsProvider({ children }: { children: React.ReactNode })
             typeof parsed.isLeftHanded === 'boolean'
               ? parsed.isLeftHanded
               : DEFAULT_PREFS.isLeftHanded,
+          toneRackEnabled:
+            typeof parsed.toneRackEnabled === 'boolean'
+              ? parsed.toneRackEnabled
+              : DEFAULT_PREFS.toneRackEnabled,
+          humanizeAscii:
+            typeof parsed.humanizeAscii === 'boolean'
+              ? parsed.humanizeAscii
+              : DEFAULT_PREFS.humanizeAscii,
         });
       })
       .catch(() => undefined)
@@ -93,6 +107,8 @@ export function ReaderPrefsProvider({ children }: { children: React.ReactNode })
       toggleDarkMode: () => setPrefs((p) => ({ ...p, isDarkMode: !p.isDarkMode })),
       toggleKeepAwake: () => setPrefs((p) => ({ ...p, keepAwake: !p.keepAwake })),
       toggleLeftHanded: () => setPrefs((p) => ({ ...p, isLeftHanded: !p.isLeftHanded })),
+      toggleToneRack: () => setPrefs((p) => ({ ...p, toneRackEnabled: !p.toneRackEnabled })),
+      toggleHumanizeAscii: () => setPrefs((p) => ({ ...p, humanizeAscii: !p.humanizeAscii })),
       setAutoScrollSpeed: (speed) =>
         setPrefs((p) => ({
           ...p,

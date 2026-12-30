@@ -4,7 +4,7 @@
 
 VGTab is a cross-platform mobile and web app that brings video game guitar tabs from classic VGM tab archives into one fast, offline-capable library and practice studio. No more pinching, zooming, or fighting scrambled ASCII lines on a small screen—just pick a game, grab your guitar, and play.
 
-> **Current Version:** **`v0.3.0`** (`versionCode 6`, standalone `arm64-v8a` Android build, **63 MB**, no PC server required, **0 bytes of bundled AI model weights**).
+> **Current Version:** **`v0.3.1`** (`versionCode 9`, standalone `arm64-v8a` Android build, **70 MB**, no PC server required, bundled HD guitar/bass audio, **0 bytes of bundled AI model weights**).
 
 ---
 
@@ -18,11 +18,11 @@ VGTab is a cross-platform mobile and web app that brings video game guitar tabs 
 
 ### 🔊 Offline Audio Playback & Practice Engine (ASCII + Guitar Pro)
 
-Powered by **`alphaTab` (`v1.9.0`)** and the bundled offline **`sonivox.sf3`** SoundFont (`955 KB`)—zero internet or backend server required:
+Powered by **`alphaTab` (`v1.9.0`)**, bundled offline **`sonivox.sf3`** (`955 KB`) layered with **`vgtab-guitars-hd.sf3`** (`7.6 MB`, FreePats guitar/bass banks encoded with Polyphone 2.7.4), and a zero-dependency **Web Audio DSP Tone Rack**—zero internet or backend server required:
 
 * **Play Any Tab Out Loud:** Listen to **Guitar Pro / score** files (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`, `.musicxml`, `.xml`, `.mxl`, `.capx`, `.tex`) *and* plain-text **ASCII** tabs completely offline.
 * **Synced Visual Playhead:** Follow along with a 60fps sliding progress bar, event-anchored vertical ASCII playhead, measure progress strip, scrubbable timeline, **Tap-to-Seek**, and automatic page scrolling.
-* **Techniques & Voices:** Parses ASCII techniques (`h`/`p`, slides, bends & releases `7b9r7`, natural & pinch harmonics, palm muting, let ring, tapping, vibrato, ghost notes). Switch between 5 voices (*Steel, Nylon, Clean, Overdrive, Bass*), `Half` / `1×` / `2×` feel, **40–240 BPM** slider, **Loop**, **Metronome**, **1–4 Count-In**, and hands-free **Auto-Scroll**.
+* **8 Voices, Amp/Cab DSP & Humanization:** Parses ASCII techniques (`h`/`p`, slides, bends & releases `7b9r7`, natural & pinch harmonics, palm muting, let ring, tapping, vibrato, ghost notes). Switch between **8 voices** (*Steel, Nylon, Clean, Jazz, Overdrive, Lead, Bass, Pick Bass*), each paired with a matched **Studio DSP** tone profile (*Room, Clean Amp, Overdrive, Lead, Bass Amp, Dry*) using bundled cabinet/room IRs (`acoustic-room.wav`, `cab-2x12.wav`, `cab-bass-4x10.wav`) and a persisted **Studio DSP: On / Dry** toggle. Multi-track and percussion Guitar Pro scores auto-default to *Room* so drums stay clean. Optional MIDI humanization (on by default) adds chord strum spread, beat-level dynamics, and cross-string arpeggio sustain. Includes `Half` / `1×` / `2×` feel, **40–240 BPM** slider, **Loop**, **Metronome**, **1–4 Count-In**, and hands-free **Auto-Scroll**.
 * **A–B Section Looping & Speed Trainer:** Tap measures in ASCII tabs (or step Bar A/B in Guitar Pro) to loop sections and automatically step tempo up toward a target %.
 * **Guitar Pro Multi-Track Mixer & Backing-Track Mode:** Mute, solo, and mix individual tracks (`0–200%`), toggle **Backing** mode to mute the displayed instrument, or switch which track renders on screen.
 * **Live Fretboard, Chord Diagrams & Left-Handed Mode:** Expandable 12-fret sliding **Live Fretboard**, a 120-voicing **Chord Diagram Strip** extracted from tab headers, and a persisted **Left-Handed (LH)** mirror toggle.
@@ -108,7 +108,7 @@ npm install
 
 ```bash
 npm run typecheck   # tsc --noEmit across @vgtab/shared, @vgtab/api, @vgtab/mobile
-npm test            # Vitest suites (34 files, 153 tests)
+npm test            # Vitest suites (35 files, 159 tests)
 ```
 
 ### 4. Build Standalone Android Release APK
@@ -149,7 +149,7 @@ VGTab is built to be a respectful citizen of the VGM tab community:
 
 ## ⚠️ Honest Known Limitations
 
-* **Android-first native builds:** The `v0.3.0` release APK is `arm64-v8a` only, `minSdkVersion 28`, and debug-signed for sideloading. iOS native bindings (`alphaTab` asset paths + `vgtab-muscriptor` Metal/`onnxruntime-c` linking) are structurally complete but require macOS/Xcode compilation.
+* **Android-first native builds:** The `v0.3.1` release APK is `arm64-v8a` only, `minSdkVersion 28`, and debug-signed for sideloading. iOS native bindings (`alphaTab` asset paths + `vgtab-muscriptor` Metal/`onnxruntime-c` linking) are structurally complete but require macOS/Xcode compilation.
 * **Web offline AI:** Expo Web avoids downloading the 412 MB FP32 browser build of MuScriptor; offline audio-to-tab runs natively on Android/iOS.
 * **AI transcription & ASCII audio are drafts, not perfection:** MuScriptor and ASCII spacing-based timing work cleanly on clear arrangements, while heavily distorted guitars, dense mixes, or unevenly spaced ASCII tabs may still benefit from live review tweaking or manual edits.
 * **No cloud sync / accounts:** Favorites, edits, setlists, practice logs, and cached ratings stay strictly on the local device.
@@ -159,7 +159,7 @@ VGTab is built to be a respectful citizen of the VGM tab community:
 
 ## 📜 Credits & Third-Party Licenses
 
-* **Tab rendering, export & playback:** [alphaTab](https://alphatab.net/) (`@coderline/alphatab`, `v1.9.0`), **Bravura** font (SIL OFL), and **`sonivox.sf3`** GM SoundFont.
+* **Tab rendering, export & playback:** [alphaTab](https://alphatab.net/) (`@coderline/alphatab`, `v1.9.0`), **Bravura** font (SIL OFL), **`sonivox.sf3`** GM SoundFont, and bundled **`vgtab-guitars-hd.sf3`** (FreePats Spanish Classical, FSBS Clean/Jazz/Direct, FingerBassYR, PickedBassYR — CC0 1.0; FSS Steel-String Acoustic Guitar — GPLv3+ with FreePats special exception; full attribution in `apps/mobile/public/alphatab/soundfont/SOUNDFONT_LICENSES.txt`) plus original CC0 IR WAVs (`scripts/generate-ir-wavs.py`).
 * **Offline AI Transcription (optional on-demand downloads, 0 bytes bundled):**
   * **MuScriptor** by **Mirelo** and **Kyutai** (GGUF conversion by [`DamRsn/muscriptor.cpp`](https://github.com/DamRsn/muscriptor.cpp) / [`DamRsn/muscriptor-gguf`](https://huggingface.co/DamRsn/muscriptor-gguf)) — weights licensed under **CC BY-NC 4.0** (non-commercial use only; verbatim notice & upstream conditions shown inside **Settings → Offline AI Transcription (Optional)**).
   * **Basic Pitch** (`nmp.onnx`) by **Spotify AB** — **Apache-2.0** (used optionally, contour-only on CPU FP32).

@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import type { ToneProfileId } from '@vgtab/shared';
 import { buildAlphaTabHtml } from '@/lib/alphatabHtml';
 import type {
   HiddenSynthBridgeHandle,
@@ -29,6 +30,7 @@ export const HiddenSynthBridge = forwardRef<
     looping,
     metronome,
     countIn,
+    toneProfile = 'acoustic-room',
     onPlayerReady,
     onPlayingChange,
     onBarChange,
@@ -82,6 +84,7 @@ export const HiddenSynthBridge = forwardRef<
     setMetronome: (v: boolean) => send({ type: 'setMetronome', payload: v }),
     setCountIn: (v: boolean) => send({ type: 'setCountIn', payload: v }),
     setSpeed: (v: number) => send({ type: 'setSpeed', payload: v }),
+    setToneProfile: (profile: ToneProfileId) => send({ type: 'setToneProfile', payload: profile }),
     exportScore: (format: 'gp' | 'mid' | 'tex') =>
       new Promise<string>((resolve, reject) => {
         if (!ready) {
@@ -117,6 +120,11 @@ export const HiddenSynthBridge = forwardRef<
     if (!ready) return;
     send({ type: 'setCountIn', payload: countIn });
   }, [ready, countIn, send]);
+
+  useEffect(() => {
+    if (!ready) return;
+    send({ type: 'setToneProfile', payload: toneProfile });
+  }, [ready, toneProfile, send]);
 
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {

@@ -3,8 +3,18 @@ import Slider from '@react-native-community/slider';
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  TONE_PROFILE_OPTIONS,
+  autoToneProfileForScore,
+  type ToneProfileId,
+} from '@vgtab/shared';
 import { useReaderPrefs } from '@/context/ReaderPrefsContext';
 import { resolveApiAssetUrl } from '@/lib/api';
+import {
+  createWebDspSynthOutput,
+  WEB_IR_URLS,
+  type DspSynthOutputHandle,
+} from '@/lib/dspToneRack';
 import {
   DEFAULT_TRACK_MIXER_STATE,
   alphaTabStringToIndex,
@@ -74,7 +84,9 @@ function formatMs(ms: number): string {
 }
 
 /**
- * Web Guitar Pro Viewer powered by local UMD alphaTab + bundled offline sonivox.sf3.
+ * Web Guitar Pro Viewer powered by local UMD alphaTab + main-thread zero-worker
+ * `AlphaSynth` + Web Audio DSP Tone Rack + layered `sonivox.sf3` /
+ * `vgtab-guitars-hd.sf3`.
  */
 export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewerProps>(
   function GuitarProViewer(
@@ -94,10 +106,19 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     },
     ref,
   ) {
-  const { palette, toggleDarkMode, isLeftHanded, toggleLeftHanded } = useReaderPrefs();
+  const {
+    palette,
+    toggleDarkMode,
+    isLeftHanded,
+    toggleLeftHanded,
+    toneRackEnabled,
+    toggleToneRack,
+  } = useReaderPrefs();
   const insets = useSafeAreaInsets();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<any>(null);
+  const synthRef = useRef<any>(null);
+  const outputRef = useRef<DspSynthOutputHandle | null>(null);
 
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -138,25 +159,66 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
   const [showFretboard, setShowFretboard] = useState(false);
   const [activeNotes, setActiveNotes] = useState<FretboardNote[]>([]);
   const [studioCollapsed, setStudioCollapsed] = useState(false);
+  const [toneOverride, setToneOverride] = useState<'auto' | ToneProfileId>('auto');
+  const [toneDrawerOpen, setToneDrawerOpen] = useState(false);
+  const [cursorRect, setCursorRect] = useState<{ x: number; y: number; h: number } | null>(null);
+  const autoTone = autoToneProfileForScore(tracks);
+  const effectiveToneProfile: ToneProfileId = !toneRackEnabled
+    ? 'bypass'
+    : toneOverride !== 'auto'
+      ? toneOverride
+      : autoTone;
+  const effectiveToneRef = useRef<ToneProfileId>(effectiveToneProfile);
+  effectiveToneRef.current = effectiveToneProfile;
+  const activeToneLabel =
+    toneOverride === 'auto'
+      ? !toneRackEnabled
+        ? 'Dry'
+        : `Auto ${TONE_PROFILE_OPTIONS.find((o) => o.id === autoTone)?.label ?? 'Room'}`
+      : TONE_PROFILE_OPTIONS.find((o) => o.id === toneOverride)?.label ?? 'Room';
+
   const smoothPlayback = useSmoothPlayback(playing);
   const updateSmoothRef = useRef(smoothPlayback.updateFromEngine);
   updateSmoothRef.current = smoothPlayback.updateFromEngine;
   const barStartsRef = useRef<number[]>([]);
   const barDurationsRef = useRef<number[]>([]);
   const totalTicksRef = useRef<number>(0);
+  const lastEndTimeRef = useRef<number>(0);
+  const lastEndTickRef = useRef<number>(0);
   const loopingRef = useRef<boolean>(looping);
   loopingRef.current = looping;
   const hasRangeRef = useRef<boolean>(false);
+  const trackBeatTablesRef = useRef<
+    Array<Array<{ tick: number; endTick: number; beat: any; notes: FretboardNote[] }>>
+  >([]);
+  const lastActiveNotesKeyRef = useRef<string>('');
 
   const handleTrainerSpeedChange = useCallback((speedMultiplier: number) => {
     setTempoScale(speedMultiplier);
-    if (apiRef.current) apiRef.current.playbackSpeed = speedMultiplier;
+    if (synthRef.current) synthRef.current.playbackSpeed = speedMultiplier;
   }, []);
+
+  const handleSelectTone = useCallback(
+    (choice: 'auto' | ToneProfileId) => {
+      if (choice === 'bypass') {
+        if (toneRackEnabled) toggleToneRack();
+        setToneOverride('auto');
+        return;
+      }
+      if (!toneRackEnabled) toggleToneRack();
+      setToneOverride(choice);
+    },
+    [toneRackEnabled, toggleToneRack],
+  );
+
+  useEffect(() => {
+    outputRef.current?.setToneProfile(effectiveToneProfile);
+  }, [effectiveToneProfile]);
 
   useImperativeHandle(
     ref,
     () => ({
-      pause: () => apiRef.current?.pause(),
+      pause: () => synthRef.current?.pause(),
       exportScore: async (format: 'gp' | 'mid' | 'tex') => {
         const api = apiRef.current;
         const alphaTab = typeof window !== 'undefined' ? (window as any).alphaTab : null;
@@ -194,20 +256,89 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
   const visibleTrackIdxRef = useRef(visibleTrackIndex);
   visibleTrackIdxRef.current = visibleTrackIndex;
 
-  const extractBeatNotes = (beat: any): FretboardNote[] => {
-    const staff = beat?.voice?.bar?.staff;
-    if (!beat || !staff || staff.isPercussion) return [];
-    const strCount = staff.tuning?.length || 6;
-    const out: FretboardNote[] = [];
-    for (const n of beat.notes ?? []) {
-      if (!n || !n.isStringed || Number.isNaN(n.fret) || Number.isNaN(n.string)) continue;
-      const strIdx = alphaTabStringToIndex(n.string, strCount);
-      if (strIdx < 0 || strIdx >= strCount) continue;
-      const kind: FretboardNote['kind'] =
-        n.fret === 0 ? 'open' : n.isHarmonic || n.hasBend ? 'special' : 'fretted';
-      out.push({ stringIndex: strIdx, fret: n.fret, kind });
+  const buildTrackBeatTables = (score: any) => {
+    const tables: Array<Array<{ tick: number; endTick: number; beat: any; notes: FretboardNote[] }>> = [];
+    const scoreTracks: any[] = score?.tracks ?? [];
+    for (let ti = 0; ti < scoreTracks.length; ti++) {
+      const t = scoreTracks[ti];
+      const entries: Array<{ tick: number; endTick: number; beat: any; notes: FretboardNote[] }> = [];
+      if (!t?.isPercussion && t?.staves?.[0]) {
+        const staff = t.staves[0];
+        const strCount = staff.tuning?.length || 6;
+        for (const bar of staff.bars ?? []) {
+          for (const voice of bar.voices ?? []) {
+            for (const beat of voice.beats ?? []) {
+              if (!beat || !beat.notes || beat.notes.length === 0) continue;
+              const notes: FretboardNote[] = [];
+              for (const n of beat.notes) {
+                if (!n || !n.isStringed || Number.isNaN(n.fret) || Number.isNaN(n.string)) continue;
+                const strIdx = alphaTabStringToIndex(n.string, strCount);
+                if (strIdx < 0 || strIdx >= strCount) continue;
+                const kind: FretboardNote['kind'] =
+                  n.fret === 0 ? 'open' : n.isHarmonic || n.hasBend ? 'special' : 'fretted';
+                notes.push({ stringIndex: strIdx, fret: n.fret, kind });
+              }
+              if (notes.length > 0) {
+                const startTick = beat.absolutePlaybackStart || 0;
+                const durTick = beat.playbackDuration || 480;
+                entries.push({ tick: startTick, endTick: startTick + durTick, beat, notes });
+              }
+            }
+          }
+        }
+        entries.sort((a, b) => a.tick - b.tick);
+      }
+      tables.push(entries);
     }
+    return tables;
+  };
+
+  const findBeatEntryAtTick = (trackIdx: number, tick: number) => {
+    const entries = trackBeatTablesRef.current[trackIdx];
+    if (!entries || entries.length === 0) return null;
+    let lo = 0;
+    let hi = entries.length - 1;
+    let hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (entries[mid].tick <= tick) {
+        hit = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (hit < 0) return null;
+    const entry = entries[hit];
+    return tick >= entry.tick && tick < entry.endTick ? entry : null;
+  };
+
+  const getTrackChannels = (trackIndex: number): number[] => {
+    const track = apiRef.current?.score?.tracks?.[trackIndex];
+    if (!track?.playbackInfo) return [];
+    const out: number[] = [];
+    const ch1 = track.playbackInfo.primaryChannel;
+    const ch2 = track.playbackInfo.secondaryChannel;
+    if (typeof ch1 === 'number' && ch1 >= 0) out.push(ch1);
+    if (typeof ch2 === 'number' && ch2 >= 0 && ch2 !== ch1) out.push(ch2);
     return out;
+  };
+
+  const updateCursorOverlay = (beat: any) => {
+    const api = apiRef.current;
+    if (!beat || !api?.renderer?.boundsLookup?.findBeat) {
+      setCursorRect(null);
+      return;
+    }
+    try {
+      const bounds = api.renderer.boundsLookup.findBeat(beat);
+      const vis = bounds?.barBounds?.masterBarBounds?.visualBounds ?? bounds?.visualBounds;
+      if (vis && vis.h > 0) {
+        setCursorRect({ x: bounds.visualBounds?.x ?? vis.x, y: vis.y, h: vis.h });
+      }
+    } catch {
+      // Ignore missing bounds during resize/re-render
+    }
   };
 
   const totalBars = scoreBars > 0 ? scoreBars : smoothPlayback.totalBars;
@@ -260,20 +391,105 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             },
           },
           player: {
-            enablePlayer: true,
-            enableCursor: true,
-            enableUserInteraction: true,
-            soundFont: '/alphatab/soundfont/sonivox.sf3',
-            scrollMode: alphaTab.ScrollMode.Off,
+            enablePlayer: false,
           },
         });
 
+        const output = createWebDspSynthOutput(alphaTab, effectiveToneRef.current);
+        const synth = new alphaTab.synth.AlphaSynth(output, 500);
+        output.loadIrUrls(WEB_IR_URLS, false);
+
         apiRef.current = api;
+        outputRef.current = output;
+        synthRef.current = synth;
+
+        let sfStage: 'base' | 'hd' | 'done' = 'base';
+        let sfLoaded = false;
+        let midiLoaded = false;
+        let readySent = false;
+
+        const checkReady = () => {
+          if (!disposed && sfLoaded && midiLoaded && !readySent) {
+            readySent = true;
+            const t = togglesRef.current;
+            synth.isLooping = hasRangeRef.current ? true : t.looping;
+            synth.metronomeVolume = t.metronome ? 1 : 0;
+            synth.countInVolume = t.countIn ? 1 : 0;
+            synth.playbackSpeed = t.tempoScale;
+            setPlayerReady(true);
+          }
+        };
+
+        const finishSoundFont = () => {
+          sfStage = 'done';
+          sfLoaded = true;
+          checkReady();
+        };
+
+        const loadHdLayer = async () => {
+          try {
+            const hdRes = await fetch('/alphatab/soundfont/vgtab-guitars-hd.sf3');
+            if (!disposed && hdRes.ok) {
+              const hdBuf = await hdRes.arrayBuffer();
+              if (!disposed && hdBuf.byteLength > 0) {
+                sfStage = 'hd';
+                synth.loadSoundFont(new Uint8Array(hdBuf), true);
+                return;
+              }
+            }
+          } catch {
+            // Fall back cleanly to sonivox.sf3 alone
+          }
+          finishSoundFont();
+        };
+
+        synth.soundFontLoaded.on(() => {
+          if (disposed) return;
+          if (sfStage === 'base') {
+            void loadHdLayer();
+          } else {
+            finishSoundFont();
+          }
+        });
+
+        synth.soundFontLoadFailed.on((err: unknown) => {
+          if (disposed) return;
+          if (sfStage === 'hd') {
+            finishSoundFont();
+            return;
+          }
+          setStatus('error');
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        });
+
+        synth.midiLoaded.on(() => {
+          if (!disposed) {
+            midiLoaded = true;
+            checkReady();
+          }
+        });
+        synth.midiLoadFailed.on((err: unknown) => {
+          if (!disposed) {
+            setStatus('error');
+            setErrorMsg(err instanceof Error ? err.message : String(err));
+          }
+        });
 
         api.renderFinished.on(() => {
           if (!disposed) setStatus('ready');
         });
         api.scoreLoaded.on((score: any) => {
+          synth.stop();
+          synth.playbackRange = null;
+          hasRangeRef.current = false;
+          if (synth.resetChannelStates) synth.resetChannelStates();
+          midiLoaded = false;
+          readySent = false;
+          lastEndTimeRef.current = 0;
+          lastEndTickRef.current = 0;
+          lastActiveNotesKeyRef.current = '';
+          trackBeatTablesRef.current = buildTrackBeatTables(score);
+
           const mbs: any[] = score?.masterBars ?? [];
           barStartsRef.current = mbs.map((mb) => mb.start || 0);
           barDurationsRef.current = mbs.map((mb) => {
@@ -290,6 +506,19 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
           } else {
             totalTicksRef.current = 0;
           }
+
+          try {
+            const midiFile = new alphaTab.midi.MidiFile();
+            const handler = new alphaTab.midi.AlphaSynthMidiFileHandler(midiFile);
+            new alphaTab.midi.MidiFileGenerator(score, api.settings, handler).generate();
+            synth.loadMidiFile(midiFile);
+          } catch (err) {
+            if (!disposed) {
+              setStatus('error');
+              setErrorMsg(err instanceof Error ? err.message : String(err));
+            }
+          }
+
           if (!disposed) {
             const nextTracks: ScoreTrackInfo[] = (score?.tracks ?? []).map(
               (t: any, index: number) => ({
@@ -323,19 +552,20 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
                   ? barStartsRef.current[initLoop.endBar + 1]
                   : Math.max(totalTicksRef.current, startTick + (barDurationsRef.current[initLoop.endBar] || 3840));
               hasRangeRef.current = true;
-              api.playbackRange = { startTick, endTick };
-              api.isLooping = true;
+              synth.playbackRange = { startTick, endTick };
+              synth.isLooping = true;
               setLoopRange(initLoop);
             } else {
               hasRangeRef.current = false;
-              api.playbackRange = null;
-              api.isLooping = loopingRef.current;
+              synth.playbackRange = null;
+              synth.isLooping = loopingRef.current;
               setLoopRange(null);
             }
             setScoreMeta({ title: score.title, tempo: score.tempo });
             setScoreBars(mbs.length);
             setTracks(nextTracks);
             setVisibleTrackIndex(0);
+            setCursorRect(null);
             const initStates: Record<number, TrackMixerChannelState> = {};
             for (const t of nextTracks) initStates[t.index] = { ...DEFAULT_TRACK_MIXER_STATE };
             setTrackStates(initStates);
@@ -343,35 +573,32 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             resetTrainerRef.current();
           }
         });
-        api.playedBeatChanged.on((beat: any) => {
-          if (disposed || !beat) return;
-          const trackIdx = beat?.voice?.bar?.staff?.track?.index;
-          if (typeof trackIdx === 'number' && trackIdx !== visibleTrackIdxRef.current) return;
-          setActiveNotes(extractBeatNotes(beat));
-        });
         api.beatMouseDown.on((beat: any) => {
-          if (disposed || !beat) return;
-          notifyManualSeekRef.current();
-          setActiveNotes(extractBeatNotes(beat));
+          if (disposed || !beat || !synth) return;
+          const targetTick = Math.max(0, beat.absolutePlaybackStart || 0);
+          synth.tickPosition = targetTick;
+          const denomTicks = lastEndTickRef.current || totalTicksRef.current;
+          const estMs =
+            lastEndTimeRef.current > 0 && denomTicks > 0
+              ? (targetTick / denomTicks) * lastEndTimeRef.current
+              : synth.timePosition || 0;
+          notifyManualSeekRef.current(0, estMs);
+          const entry = findBeatEntryAtTick(visibleTrackIdxRef.current, targetTick);
+          setActiveNotes(entry ? entry.notes : []);
+          updateCursorOverlay(beat);
         });
-        api.playerReady.on(() => {
-          if (disposed) return;
-          const t = togglesRef.current;
-          api.isLooping = t.looping;
-          api.metronomeVolume = t.metronome ? 1 : 0;
-          api.countInVolume = t.countIn ? 1 : 0;
-          api.playbackSpeed = t.tempoScale;
-          setPlayerReady(true);
-        });
-        api.playerStateChanged.on((e: any) => {
+        synth.stateChanged.on((e: any) => {
           if (!disposed) setPlaying(e.state === 1);
         });
-        api.playerPositionChanged.on((e: any) => {
+        synth.positionChanged.on((e: any) => {
           if (!disposed) {
             const currentTime = e.currentTime || 0;
             const endTime = e.endTime || 0;
+            if (endTime > 0) lastEndTimeRef.current = endTime;
+            if (e.endTick > 0) lastEndTickRef.current = e.endTick;
+            const resolvedEndTime = endTime > 0 ? endTime : lastEndTimeRef.current;
             const tick = e.currentTick || 0;
-            const endTick = e.endTick || totalTicksRef.current || 1;
+            const endTick = e.endTick || lastEndTickRef.current || totalTicksRef.current || 1;
             const starts = barStartsRef.current;
             let barIndex = -1;
             let barProgress = 0;
@@ -389,17 +616,27 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
                   : Math.max(endTick, totalTicksRef.current, startTick + (barDurationsRef.current[barIndex] || 3840));
               const spanTicks = Math.max(1, nextTick - startTick);
               barProgress = Math.max(0, Math.min(1, (tick - startTick) / spanTicks));
-              if (endTime > 0 && endTick > 0) {
-                barDurationMs = Math.max(200, (spanTicks / endTick) * endTime);
+              if (resolvedEndTime > 0 && endTick > 0) {
+                barDurationMs = Math.max(200, (spanTicks / endTick) * resolvedEndTime);
               }
+            }
+            const entry = findBeatEntryAtTick(visibleTrackIdxRef.current, tick);
+            const notes = entry ? entry.notes : [];
+            const key = `${visibleTrackIdxRef.current}:${notes
+              .map((n) => `${n.stringIndex}_${n.fret}_${n.kind}`)
+              .join(',')}`;
+            if (key !== lastActiveNotesKeyRef.current) {
+              lastActiveNotesKeyRef.current = key;
+              setActiveNotes(notes);
+              updateCursorOverlay(entry?.beat ?? null);
             }
             updateSmoothRef.current({
               currentTime,
-              endTime,
+              endTime: resolvedEndTime,
               barIndex,
               barProgress,
               barDurationMs,
-              playbackSpeed: api.playbackSpeed || 1,
+              playbackSpeed: synth.playbackSpeed || 1,
               totalBars: starts.length,
             });
           }
@@ -410,6 +647,13 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             setErrorMsg(err instanceof Error ? err.message : String(err));
           }
         });
+
+        // Load base GM SoundFont first (`append: false`), then layer HD guitars (`append: true`)
+        const baseRes = await fetch('/alphatab/soundfont/sonivox.sf3');
+        if (!baseRes.ok) throw new Error(`Failed to fetch sonivox.sf3 (HTTP ${baseRes.status})`);
+        const baseBuf = await baseRes.arrayBuffer();
+        if (disposed) return;
+        synth.loadSoundFont(new Uint8Array(baseBuf), false);
 
         if (typeof ResizeObserver !== 'undefined') {
           resizeObserver = new ResizeObserver((entries) => {
@@ -459,6 +703,13 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     return () => {
       disposed = true;
       if (resizeObserver) resizeObserver.disconnect();
+      try {
+        synthRef.current?.destroy?.();
+      } catch {
+        // Ignore teardown errors
+      }
+      synthRef.current = null;
+      outputRef.current = null;
       if (apiRef.current) {
         try {
           apiRef.current.destroy();
@@ -491,14 +742,22 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
   }, [isDarkMode]);
 
   const handleTogglePlay = () => {
-    const api = apiRef.current;
-    if (!api || !playerReady) return;
-    api.playPause();
+    const synth = synthRef.current;
+    if (!synth || !playerReady) return;
+    try {
+      outputRef.current?.activate?.();
+      const ctx = outputRef.current?.context;
+      if (ctx && ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => undefined);
+    } catch {
+      // Ignore autoplay resume errors
+    }
+    synth.playPause();
   };
 
   const handleStop = () => {
-    apiRef.current?.stop();
+    synthRef.current?.stop();
     setActiveNotes([]);
+    setCursorRect(null);
     smoothPlayback.reset();
     speedTrainer.reset();
   };
@@ -512,20 +771,20 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     const next = !looping;
     setLooping(next);
     loopingRef.current = next;
-    if (apiRef.current && !hasRangeRef.current) apiRef.current.isLooping = next;
+    if (synthRef.current && !hasRangeRef.current) synthRef.current.isLooping = next;
   };
 
   const applyLoopRange = useCallback(
     (next: LoopRange | null) => {
       setLoopRange(next);
-      const api = apiRef.current;
+      const synth = synthRef.current;
       const starts = barStartsRef.current;
       if (!next || starts.length === 0) {
         hasRangeRef.current = false;
         resetTrainerRef.current();
-        if (api) {
-          api.playbackRange = null;
-          api.isLooping = loopingRef.current;
+        if (synth) {
+          synth.playbackRange = null;
+          synth.isLooping = loopingRef.current;
         }
         return;
       }
@@ -537,9 +796,12 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
           ? starts[b + 1]
           : Math.max(totalTicksRef.current, startTick + (barDurationsRef.current[b] || 3840));
       hasRangeRef.current = true;
-      if (api) {
-        api.playbackRange = { startTick, endTick };
-        api.isLooping = true;
+      if (synth) {
+        synth.playbackRange = { startTick, endTick };
+        synth.isLooping = true;
+        if (synth.tickPosition < startTick || synth.tickPosition >= endTick) {
+          synth.tickPosition = startTick;
+        }
       }
     },
     [],
@@ -596,8 +858,11 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
         ...prev,
         muted: !prev.muted,
       }));
-      const track = apiRef.current?.score?.tracks?.[trackIndex];
-      if (track) apiRef.current.changeTrackMute([track], next.muted);
+      if (synthRef.current) {
+        for (const ch of getTrackChannels(trackIndex)) {
+          synthRef.current.setChannelMute(ch, next.muted);
+        }
+      }
     },
     [updateSharedTrackState],
   );
@@ -608,8 +873,11 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
         ...prev,
         solo: !prev.solo,
       }));
-      const track = apiRef.current?.score?.tracks?.[trackIndex];
-      if (track) apiRef.current.changeTrackSolo([track], next.solo);
+      if (synthRef.current) {
+        for (const ch of getTrackChannels(trackIndex)) {
+          synthRef.current.setChannelSolo(ch, next.solo);
+        }
+      }
     },
     [updateSharedTrackState],
   );
@@ -618,8 +886,11 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     (trackIndex: number, volume: number) => {
       const clamped = Math.max(0, Math.min(2, volume));
       updateSharedTrackState(trackIndex, (prev) => ({ ...prev, volume: clamped }));
-      const track = apiRef.current?.score?.tracks?.[trackIndex];
-      if (track) apiRef.current.changeTrackVolume([track], clamped);
+      if (synthRef.current) {
+        for (const ch of getTrackChannels(trackIndex)) {
+          synthRef.current.setChannelVolume(ch, clamped);
+        }
+      }
     },
     [updateSharedTrackState],
   );
@@ -628,7 +899,9 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     const track = apiRef.current?.score?.tracks?.[trackIndex];
     if (!track) return;
     setVisibleTrackIndex(trackIndex);
+    lastActiveNotesKeyRef.current = '';
     setActiveNotes([]);
+    setCursorRect(null);
     apiRef.current.renderTracks([track]);
   }, []);
 
@@ -636,11 +909,12 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
     const resetStates: Record<number, TrackMixerChannelState> = {};
     for (const t of tracks) {
       resetStates[t.index] = { ...DEFAULT_TRACK_MIXER_STATE };
-      const track = apiRef.current?.score?.tracks?.[t.index];
-      if (track) {
-        apiRef.current.changeTrackMute([track], false);
-        apiRef.current.changeTrackSolo([track], false);
-        apiRef.current.changeTrackVolume([track], 1);
+      if (synthRef.current) {
+        for (const ch of getTrackChannels(t.index)) {
+          synthRef.current.setChannelMute(ch, false);
+          synthRef.current.setChannelSolo(ch, false);
+          synthRef.current.setChannelVolume(ch, 1);
+        }
       }
     }
     setTrackStates(resetStates);
@@ -649,13 +923,13 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
   const handleToggleMetronome = () => {
     const next = !metronome;
     setMetronome(next);
-    if (apiRef.current) apiRef.current.metronomeVolume = next ? 1 : 0;
+    if (synthRef.current) synthRef.current.metronomeVolume = next ? 1 : 0;
   };
 
   const handleToggleCountIn = () => {
     const next = !countIn;
     setCountIn(next);
-    if (apiRef.current) apiRef.current.countInVolume = next ? 1 : 0;
+    if (synthRef.current) synthRef.current.countInVolume = next ? 1 : 0;
   };
 
   const studioPracticeSlot = studioMode ? (
@@ -726,7 +1000,7 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
             onSlidingComplete={(v) => {
               speedTrainer.notifyManualSeek(smoothPlayback.barIndex, v);
-              if (apiRef.current) apiRef.current.timePosition = Math.max(0, v);
+              if (synthRef.current) synthRef.current.timePosition = Math.max(0, v);
               smoothPlayback.finishSeek(v);
             }}
             minimumTrackTintColor={palette.accentAlt}
@@ -747,7 +1021,7 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             value={tempoScale}
             onValueChange={(v) => {
               setTempoScale(v);
-              if (apiRef.current) apiRef.current.playbackSpeed = v;
+              if (synthRef.current) synthRef.current.playbackSpeed = v;
             }}
             minimumTrackTintColor={palette.accent}
             maximumTrackTintColor={palette.border}
@@ -780,6 +1054,48 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
               1-4
             </Text>
           </Pressable>
+        </View>
+        <Text style={[styles.studioGroupLabel, { color: palette.textMuted, marginTop: 2 }]}>
+          Tone ({activeToneLabel})
+        </Text>
+        <View style={styles.studioWrapRow}>
+          <Pressable
+            onPress={() => handleSelectTone('auto')}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.border,
+                backgroundColor: toneRackEnabled && toneOverride === 'auto' ? palette.accentSoft : 'transparent',
+              },
+            ]}
+          >
+            <Text style={{ fontSize: 10.5, fontWeight: '700', color: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.textMuted }}>
+              Auto
+            </Text>
+          </Pressable>
+          {TONE_PROFILE_OPTIONS.map((opt) => {
+            const active =
+              opt.id === 'bypass'
+                ? !toneRackEnabled
+                : toneRackEnabled && toneOverride === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                onPress={() => handleSelectTone(opt.id)}
+                style={[
+                  styles.chipBtn,
+                  {
+                    borderColor: active ? palette.accentAlt : palette.border,
+                    backgroundColor: active ? palette.accentAltSoft : 'transparent',
+                  },
+                ]}
+              >
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: active ? palette.accentAlt : palette.textMuted }}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
       </View>
 
@@ -938,13 +1254,29 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
         <View
           style={[
             styles.scoreCard,
-            { backgroundColor: palette.tabStaffBg, borderColor: palette.border },
+            { backgroundColor: palette.tabStaffBg, borderColor: palette.border, position: 'relative' },
           ]}
         >
           <div
             ref={hostRef}
-            style={{ width: '100%', minHeight: 240, overflowX: 'hidden' }}
+            style={{ width: '100%', minHeight: 240, overflowX: 'hidden', position: 'relative' }}
           />
+          {cursorRect && (playing || smoothPlayback.smoothTimeMs > 0) ? (
+            <div
+              style={{
+                position: 'absolute',
+                left: cursorRect.x + 8,
+                top: cursorRect.y + 8,
+                width: 3,
+                height: Math.max(24, cursorRect.h),
+                background: palette.accentAlt,
+                opacity: 0.78,
+                borderRadius: 2,
+                pointerEvents: 'none',
+                transition: 'left 60ms linear, top 80ms linear',
+              }}
+            />
+          ) : null}
         </View>
       </ScrollView>
 
@@ -1003,7 +1335,7 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             onValueChange={(v) => smoothPlayback.previewSeekMs(v)}
             onSlidingComplete={(v) => {
               speedTrainer.notifyManualSeek(smoothPlayback.barIndex, v);
-              if (apiRef.current) apiRef.current.timePosition = Math.max(0, v);
+              if (synthRef.current) synthRef.current.timePosition = Math.max(0, v);
               smoothPlayback.finishSeek(v);
             }}
             minimumTrackTintColor={palette.accentAlt}
@@ -1220,6 +1552,28 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
           </Pressable>
 
           <Pressable
+            onPress={() => setToneDrawerOpen((v) => !v)}
+            style={[
+              styles.chipBtn,
+              {
+                borderColor: toneDrawerOpen || !toneRackEnabled ? palette.accentAlt : palette.border,
+                backgroundColor: toneDrawerOpen ? palette.accentAltSoft : 'transparent',
+              },
+            ]}
+            accessibilityLabel="Select DSP tone profile"
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: toneDrawerOpen || toneRackEnabled ? palette.accentAlt : palette.textMuted,
+              }}
+            >
+              {activeToneLabel}
+            </Text>
+          </Pressable>
+
+          <Pressable
             onPress={toggleDarkMode}
             style={[styles.iconBtn, { borderColor: palette.border, marginLeft: 'auto' }]}
             accessibilityLabel="Toggle dark or light reader theme"
@@ -1231,6 +1585,52 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             />
           </Pressable>
         </View>
+
+        {toneDrawerOpen ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingTop: 2 }}
+          >
+            <Pressable
+              onPress={() => handleSelectTone('auto')}
+              style={[
+                styles.chipBtn,
+                {
+                  borderColor: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.border,
+                  backgroundColor: toneRackEnabled && toneOverride === 'auto' ? palette.accentSoft : 'transparent',
+                },
+              ]}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: toneRackEnabled && toneOverride === 'auto' ? palette.accent : palette.textMuted }}>
+                Auto ({TONE_PROFILE_OPTIONS.find((o) => o.id === autoTone)?.label ?? 'Room'})
+              </Text>
+            </Pressable>
+            {TONE_PROFILE_OPTIONS.map((opt) => {
+              const active =
+                opt.id === 'bypass'
+                  ? !toneRackEnabled
+                  : toneRackEnabled && toneOverride === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => handleSelectTone(opt.id)}
+                  style={[
+                    styles.chipBtn,
+                    {
+                      borderColor: active ? palette.accentAlt : palette.border,
+                      backgroundColor: active ? palette.accentAltSoft : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: active ? palette.accentAlt : palette.textMuted }}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
 
         {loopDrawerOpen ? (
           <View
@@ -1326,7 +1726,7 @@ export const GuitarProViewer = forwardRef<GuitarProViewerHandle, GuitarProViewer
             value={tempoScale}
             onValueChange={(v) => {
               setTempoScale(v);
-              if (apiRef.current) apiRef.current.playbackSpeed = v;
+              if (synthRef.current) synthRef.current.playbackSpeed = v;
             }}
             minimumTrackTintColor={palette.accent}
             maximumTrackTintColor={palette.border}
